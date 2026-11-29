@@ -36,6 +36,8 @@ struct RenderSettings {
     std::uint32_t tilePairCapacity = 0;
     std::uint32_t tileBinningWidth = 16;
     bool separateShading = false;
+    std::size_t gpuPreviewBytes = 0;
+    bool sequencePreview = false;
     bool operator==(const RenderSettings&) const = default;
 
     std::size_t budgetedCount(std::size_t total) const {

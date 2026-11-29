@@ -85,6 +85,7 @@ struct DecodeContext {
     ModelAssetResolver resolver;
     std::size_t outputBytes = 0;
     std::size_t temporaryBytes = 0;
+    bool plyPreview = false;
     void checkWorking(std::size_t additional) const;
     std::size_t sceneBytes(std::size_t count, unsigned degree) const;
     StaticScene createScene(std::size_t count, unsigned degree, std::string format);
@@ -119,8 +120,15 @@ void finishDecodedScene(StaticScene& scene);
 void validateDecodedScene(StaticScene& scene);
 void normalizeRotation(StaticScene& scene, std::size_t index);
 StaticScene readPly(std::span<const std::byte> data, DecodeContext& context);
+std::optional<StaticScene> readPly(IAssetStream& stream, BytePool& pool, DecodeContext& context);
 Fdu4dScene readFdu4d(std::span<const std::byte> data, DecodeContext& context);
 Fdu4dScene readFdu4d(IAssetStream& stream, BytePool& pool, DecodeContext& context);
+Fdu4dScene readFdu4dPreview(IAssetStream& stream, BytePool& pool, DecodeContext& context, std::string asset);
+Fdu4dScene readFdu4dPages(IAssetStream& stream,
+                          BytePool& pool,
+                          DecodeContext& context,
+                          std::shared_ptr<const FduPageSource> source,
+                          std::vector<std::size_t> pages);
 StaticScene readSplat(std::span<const std::byte> data, DecodeContext& context);
 StaticScene readKsplat(std::span<const std::byte> data, DecodeContext& context);
 StaticScene readSpz(std::span<const std::byte> data, DecodeContext& context);

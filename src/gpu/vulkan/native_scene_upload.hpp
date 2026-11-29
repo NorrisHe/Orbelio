@@ -2,12 +2,14 @@
 #include "gaussian_temporal_view.hpp"
 #include "native_gpu_resources.hpp"
 #include <orbelio/core/types.hpp>
+#include <vector>
 
 namespace orbelio {
 
 class NativeSceneUpload {
 public:
     enum class Change { None, Time, Upload };
+    static constexpr std::size_t pageGaussians = 65'536;
 
     NativeSceneUpload(VmaAllocator allocator, NativeBufferCounts& counts);
     ~NativeSceneUpload();
@@ -15,7 +17,7 @@ public:
     NativeSceneUpload& operator=(const NativeSceneUpload&) = delete;
 
     Change select(const FrameState& frame, const GaussianTemporalView& temporal);
-    void reserveModel();
+    void reserveModel(std::size_t end);
     std::size_t uploadEnd(const FrameState& frame) const;
     void reserveUpload(std::size_t end);
     void recordUpload(VkCommandBuffer command, std::size_t end);
@@ -31,27 +33,55 @@ public:
 
     std::uint64_t uploads() const { return uploads_; }
 
-    std::array<VkDeviceAddress, 3> addresses(DeviceContext context) const;
+    bool limitedPreview() const { return !previewSources_.empty(); }
+
+    std::size_t residentPages() const;
+
+    std::uint64_t evictions() const { return evictions_; }
+
+    std::size_t stagingBytes() const { return staging_.capacity; }
+
+    std::size_t requiredModelBytes() const { return uploadedCount_ * bytesPerGaussian(); }
+
+    std::size_t requiredStagingBytes(std::size_t end) const;
+
+    std::array<VkDeviceAddress, 3> addresses(DeviceContext context, std::size_t first) const;
     std::size_t bytes() const;
 
 private:
+    struct Page {
+        std::array<NativeBuffer, 3> buffers{};
+        bool ready = false;
+    };
+
+    std::array<std::size_t, 3> strides() const;
+    std::size_t bytesPerGaussian() const;
+    void updatePreview(std::vector<std::size_t> sources);
+    std::size_t nextMissingPage(std::size_t begin, std::size_t end) const;
+    std::pair<std::size_t, std::size_t> uploadRange(std::size_t end) const;
+    std::size_t previewUploadEnd() const;
     std::size_t positionStride() const;
     std::size_t harmonicStride() const;
     void packPosition(std::byte* output, std::size_t source) const;
     void packOrientation(std::byte* output, std::size_t source) const;
     void packHarmonics(std::byte* output, std::size_t source) const;
-    void packUpload(std::size_t end);
+    void packUpload(std::size_t first, std::size_t end);
+    void copyPage(VkCommandBuffer command, std::size_t first, std::size_t batch, std::size_t end) const;
+    void destroyPage(Page& page);
+    void trimPages(std::size_t count);
 
     VmaAllocator allocator_;
     NativeBufferCounts& counts_;
-    NativeBuffer positions_;
-    NativeBuffer orientations_;
-    NativeBuffer harmonics_;
+    std::vector<Page> pages_;
+    std::vector<std::size_t> previewSources_;
     NativeBuffer staging_;
     std::shared_ptr<const StaticScene> scene_;
     GaussianTemporalView temporal_;
+    std::size_t requestedCount_ = 0;
+    std::size_t previewBudget_ = 0;
     std::size_t targetCount_ = 0;
     std::size_t uploadedCount_ = 0;
     std::uint64_t uploads_ = 0;
+    std::uint64_t evictions_ = 0;
 };
 }

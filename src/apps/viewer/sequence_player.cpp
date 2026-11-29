@@ -20,10 +20,19 @@ SequencePlayer::SequencePlayer(SceneLoader& loader,
     connect(&timer_, &QTimer::timeout, this, [this] { advance(clock_.restart() / millisecondsPerSecond); });
 }
 
+SequencePlayer::~SequencePlayer() {
+    if (read_) {
+        read_->stop.request_stop();
+    }
+}
+
 void SequencePlayer::suspend() {
     timer_.stop();
     suspended_ = true;
     ++generation_;
+    if (read_) {
+        read_->stop.request_stop();
+    }
     cancelSeek();
     restorePendingFrame();
     Q_EMIT changed();
@@ -46,14 +55,17 @@ void SequencePlayer::clear() {
     cacheBytes_ = 0;
     cacheHits_ = 0;
     frameReads_ = 0;
+    prefetchedFrames_ = 0;
     seekRequests_ = 0;
     supersededSeeks_ = 0;
     failedSeeks_ = 0;
     noOpSeeks_ = 0;
     cancelledSeeks_ = 0;
+    supersededPreviewFrames_ = 0;
     cacheLookups_ = 0;
     cacheEvictions_ = 0;
     firstVisibleMs_ = RollingMetric{};
+    previewFirstVisibleMs_ = RollingMetric{};
     targetReadyMs_ = RollingMetric{};
     loadMetrics_.clear();
     lastCompletedSeek_.clear();
@@ -121,7 +133,8 @@ void SequencePlayer::seek(double seconds) {
         const auto target = fdu4d_ ? fdu4d_->clampTime(seconds) : sequence_->clampTime(seconds);
         const auto index = fdu4d_ ? std::size_t(fdu4d_->sampleAt(target)) : sequence_->frameAt(target);
         beginSeek(fdu4d_ ? target : sequence_->frames[index].timestampSeconds, index, retry);
-        if (retry && !pending_ && (fdu4d_ || (!readPending_ && index == displayedIndex_))) {
+        if (retry && !pending_ &&
+            (fdu4d_ ? target == displayedTime_ : ((!read_ || read_->prefetch) && index == displayedIndex_))) {
             requestedTime_ = target;
             desiredIndex_ = index;
             present(index, viewport_.content().scene);
@@ -156,19 +169,22 @@ void SequencePlayer::advance(double seconds) {
 void SequencePlayer::request(double seconds) {
     requestedTime_ = seconds;
     desiredIndex_ = fdu4d_ ? std::size_t(fdu4d_->sampleAt(seconds)) : sequence_->frameAt(seconds);
+    const bool seekPreview = sequence_ && viewport_.renderSettings().sequencePreview && !playing();
+    if (read_ && desiredIndex_ != read_->index &&
+        (seekPreview || (read_->prefetch && desiredIndex_ != displayedIndex_))) {
+        read_->stop.request_stop();
+    }
     dispatch();
     Q_EMIT changed();
 }
 
 void SequencePlayer::dispatch() {
     if (fdu4d_) {
-        if (!suspended_ && !pending_ && error_.isEmpty() && requestedTime_ != displayedTime_) {
-            present(desiredIndex_, {});
-        }
+        dispatchFdu();
         return;
     }
-    if (!active() || suspended_ || readPending_ || pending_ || desiredIndex_ == displayedIndex_ ||
-        !error_.isEmpty()) {
+    if (!active() || suspended_ || !error_.isEmpty() || (pending_ && !advancePlyPreview()) || read_ ||
+        desiredIndex_ == displayedIndex_) {
         return;
     }
     const auto hit = cache_.find(desiredIndex_);
@@ -179,48 +195,195 @@ void SequencePlayer::dispatch() {
         present(desiredIndex_, hit->second.scene);
         return;
     }
-    const auto index = desiredIndex_;
-    const auto generation = generation_;
-    const QPointer<SequencePlayer> receiver(this);
     makeReadHeadroom();
-    readPending_ = true;
-    const auto accepted =
-        loader_.load(sequence_->frames[index].asset, [receiver, generation, index](SceneLoadResult result) {
-            if (receiver) {
-                receiver->finishRead(generation, index, std::move(result));
-            }
-        });
-    if (!accepted) {
-        readPending_ = false;
+    if (!queueRead(desiredIndex_, false)) {
         fail("Sequence IO queue is busy or stopped; seek again to retry");
     }
 }
 
-void SequencePlayer::makeReadHeadroom() {
-    const auto& limits = loader_.limits();
-    const auto headroom = std::min(limits.decodedBytes, limits.residentBytes / 2);
-    while (cache_.size() > 1 && loader_.residentBytes() > limits.residentBytes - headroom) {
-        auto oldest = cache_.end();
-        for (auto candidate = cache_.begin(); candidate != cache_.end(); ++candidate) {
-            if (candidate->first != displayedIndex_ &&
-                (oldest == cache_.end() || candidate->second.used < oldest->second.used)) {
-                oldest = candidate;
-            }
+bool SequencePlayer::advancePlyPreview() {
+    if (!viewport_.renderSettings().sequencePreview || pending_->index == desiredIndex_ ||
+        (playing() && !pending_->visible)) {
+        return false;
+    }
+    ++supersededPreviewFrames_;
+    restorePendingFrame();
+    return true;
+}
+
+void SequencePlayer::dispatchFdu() {
+    if (suspended_ || !error_.isEmpty()) {
+        return;
+    }
+    if (pending_) {
+        const bool preview = viewport_.renderSettings().gpuPreviewBytes != 0;
+        // Playback keeps one frame in flight until it produces pixels, even if the timer runs ahead.
+        if (!preview || pending_->time == requestedTime_ || (playing() && !pending_->visible)) {
+            return;
         }
-        evict(oldest);
+    }
+    if (fdu4d_->pageSource) {
+        auto pages = fdu4d_->pageSource->pagesAt(requestedTime_, viewport_.renderSettings().gpuPreviewBytes);
+        if (pages.empty()) {
+            if (read_) {
+                read_->stop.request_stop();
+            }
+            restorePendingFrame();
+            fail("GPU preview budget cannot hold an FDU page");
+            return;
+        }
+        if (read_) {
+            if (!playing() && read_->pages != pages) {
+                read_->stop.request_stop();
+            }
+            return;
+        }
+        if (pages != fdu4d_->sourcePages) {
+            if (pending_ && !playing()) {
+                ++supersededPreviewFrames_;
+                restorePendingFrame();
+            }
+            requestFduPages(std::move(pages));
+            return;
+        }
+    }
+    if (pending_ || requestedTime_ != displayedTime_) {
+        present(desiredIndex_, {}, fdu4d_);
     }
 }
 
-void SequencePlayer::finishRead(std::uint64_t generation, std::size_t index, SceneLoadResult result) {
-    readPending_ = false;
-    if (generation != generation_) {
-        result.scene.reset();
-        result.fdu4d.reset();
+void SequencePlayer::previewBudgetChanged() {
+    if (fdu4d_ && fdu4d_->pageSource && !suspended_) {
+        if (read_) {
+            read_->stop.request_stop();
+        }
+        restorePendingFrame();
+        if (error_.startsWith("GPU preview budget cannot hold")) {
+            error_.clear();
+        }
+        dispatchFdu();
+    }
+}
+
+void SequencePlayer::requestFduPages(std::vector<std::size_t> pages) {
+    const auto generation = generation_;
+    const QPointer<SequencePlayer> receiver(this);
+    read_ = PendingRead{desiredIndex_, false, {}, std::move(pages)};
+    const auto accepted = loader_.loadFduPages(
+        fdu4d_->pageSource,
+        read_->pages,
+        [receiver, generation](SceneLoadResult result) {
+            if (receiver) {
+                receiver->finishFduRead(generation, std::move(result));
+            }
+        },
+        read_->stop.get_token());
+    if (!accepted) {
+        read_.reset();
+        fail("FDU page IO queue is busy or stopped; seek again to retry");
+    }
+}
+
+void SequencePlayer::finishFduRead(std::uint64_t generation, SceneLoadResult result) {
+    auto read = std::exchange(read_, std::nullopt);
+    if (generation != generation_ || read->stop.stop_requested() ||
+        read->pages !=
+            fdu4d_->pageSource->pagesAt(requestedTime_, viewport_.renderSettings().gpuPreviewBytes)) {
+        result = {};
         dispatch();
         return;
     }
     ++frameReads_;
     addLoadTimings(result.timings);
+    if (!result.fdu4d) {
+        restorePendingFrame();
+        fail(QString::fromStdString(result.error));
+        Q_EMIT frameRequested();
+        return;
+    }
+    present(desiredIndex_, {}, std::move(result.fdu4d));
+}
+
+void SequencePlayer::prefetchNext() {
+    if (!sequence_ || !playing() || suspended_ || pending_ || read_ || !error_.isEmpty() ||
+        desiredIndex_ != displayedIndex_ || cacheBytes_ >= loader_.limits().sequenceCacheBytes) {
+        return;
+    }
+    const auto next = displayedIndex_ + 1;
+    if (next < sequence_->frames.size() && !cache_.contains(next)) {
+        queueRead(next, true);
+    }
+}
+
+bool SequencePlayer::queueRead(std::size_t index, bool prefetch) {
+    const auto generation = generation_;
+    const QPointer<SequencePlayer> receiver(this);
+    read_ = PendingRead{index, prefetch, {}, {}};
+    const auto accepted = loader_.loadPlyFrame(
+        sequence_->frames[index].asset,
+        [receiver, generation](SceneLoadResult result) {
+            if (receiver) {
+                receiver->finishRead(generation, std::move(result));
+            }
+        },
+        read_->stop.get_token());
+    if (!accepted) {
+        read_.reset();
+    }
+    return accepted;
+}
+
+void SequencePlayer::makeReadHeadroom() {
+    const auto& limits = loader_.limits();
+    const auto headroom = std::min(limits.decodedBytes, limits.residentBytes / 2);
+    while (loader_.residentAvailableBytes() < headroom && evictOldestUnused()) {
+    }
+}
+
+void SequencePlayer::trimCache(std::size_t bytes) {
+    while (cacheBytes_ > bytes && evictOldestUnused()) {
+    }
+}
+
+std::size_t SequencePlayer::discardableCacheBytes() const {
+    std::size_t bytes = 0;
+    for (const auto& [index, cached] : cache_) {
+        if (index != displayedIndex_ && cached.scene.use_count() == 1) {
+            bytes += cached.scene->memory.bytes();
+        }
+    }
+    return bytes;
+}
+
+bool SequencePlayer::evictOldestUnused() {
+    auto oldest = cache_.end();
+    for (auto candidate = cache_.begin(); candidate != cache_.end(); ++candidate) {
+        if (candidate->first != displayedIndex_ &&
+            (oldest == cache_.end() || candidate->second.used < oldest->second.used)) {
+            oldest = candidate;
+        }
+    }
+    if (oldest == cache_.end()) {
+        return false;
+    }
+    evict(oldest);
+    return true;
+}
+
+void SequencePlayer::finishRead(std::uint64_t generation, SceneLoadResult result) {
+    auto read = std::exchange(read_, std::nullopt);
+    if (generation != generation_ || read->stop.stop_requested()) {
+        result = {};
+        dispatch();
+        return;
+    }
+    const auto index = read->index;
+    ++frameReads_;
+    addLoadTimings(result.timings);
+    if (read->prefetch && (desiredIndex_ != index || displayedIndex_ == index)) {
+        finishPrefetch(index, std::move(result));
+        return;
+    }
     if (!result.scene) {
         fail(result.fdu4d ? "PLY Sequence requires static frames" : QString::fromStdString(result.error));
     } else if (result.scene->memory.bytes() > loader_.limits().sequenceCacheBytes) {
@@ -231,14 +394,30 @@ void SequencePlayer::finishRead(std::uint64_t generation, std::size_t index, Sce
     }
 }
 
-void SequencePlayer::present(std::size_t index, std::shared_ptr<const StaticScene> scene) {
+void SequencePlayer::finishPrefetch(std::size_t index, SceneLoadResult result) {
+    if (playing() && index == displayedIndex_ + 1 && desiredIndex_ == displayedIndex_ && result.scene &&
+        result.scene->memory.bytes() <= loader_.limits().sequenceCacheBytes - cacheBytes_) {
+        cache(index, std::move(result.scene));
+        ++prefetchedFrames_;
+    }
+    result.scene.reset();
+    result.fdu4d.reset();
+    dispatch();
+}
+
+void SequencePlayer::present(std::size_t index,
+                             std::shared_ptr<const StaticScene> scene,
+                             std::shared_ptr<const Fdu4dScene> fduPages) {
     PendingFrame pending{};
     pending.index = index;
     pending.time = fdu4d_ ? requestedTime_ : sequence_->frames[index].timestampSeconds;
-    pending.previous = viewport_.content();
+    pending.previous = confirmedContent();
     const auto previousVersion = viewport_.sceneVersion();
     if (fdu4d_) {
-        viewport_.setFduTime(pending.time);
+        if (pending_) {
+            ++supersededPreviewFrames_;
+        }
+        viewport_.setFduPages(fduPages ? std::move(fduPages) : fdu4d_, pending.time);
     } else {
         viewport_.setSequenceFrame(std::move(scene), pending.time);
     }
@@ -292,26 +471,47 @@ SequencePlayer::FrameAcceptance SequencePlayer::acceptFrame(const FrameStats& fr
         return FrameAcceptance::FailedConsumed;
     }
     observeSeek(frame);
+    if ((frame.limitedGpuPreview || acceptsPartialFrames()) && frame.refining && frame.submittedGaussians &&
+        !pending_->visible) {
+        pending_->visible = true;
+        commitDisplayedFrame();
+        pending_->previous = viewport_.content();
+        Q_EMIT changed();
+        dispatch();
+        return FrameAcceptance::Committed;
+    }
     if (!frame.gaussianCount || frame.refining) {
         return FrameAcceptance::NotHandled;
     }
-    displayedIndex_ = pending_->index;
-    if (fdu4d_) {
-        displayedTime_ = pending_->time;
-    } else {
-        cache(displayedIndex_, viewport_.content().scene);
-    }
+    commitDisplayedFrame();
     pending_.reset();
     Q_EMIT changed();
     dispatch();
+    prefetchNext();
     return FrameAcceptance::Committed;
+}
+
+bool SequencePlayer::acceptsPartialFrames() const {
+    return sequence_ && viewport_.renderSettings().sequencePreview;
+}
+
+void SequencePlayer::commitDisplayedFrame() {
+    displayedIndex_ = pending_->index;
+    if (fdu4d_) {
+        displayedTime_ = pending_->time;
+        fdu4d_ = viewport_.content().fdu4d;
+    } else {
+        cache(displayedIndex_, viewport_.content().scene);
+    }
 }
 
 void SequencePlayer::restorePendingFrame() {
     if (!pending_) {
         return;
     }
-    viewport_.restoreContent(pending_->previous);
+    if (!pending_->visible) {
+        viewport_.restoreContent(pending_->previous);
+    }
     pending_.reset();
 }
 
@@ -342,8 +542,8 @@ void SequencePlayer::beginSeek(double time, std::size_t index, bool retry) {
         ++supersededSeeks_;
     }
     seek_.reset();
-    if (!retry && !pending_ && !readPending_ && index == displayedIndex_ &&
-        (!fdu4d_ || time == displayedTime_)) {
+    if (!retry && !pending_ && (!read_ || read_->prefetch || fdu4d_ || acceptsPartialFrames()) &&
+        index == displayedIndex_ && (!fdu4d_ || time == displayedTime_)) {
         ++noOpSeeks_;
         return;
     }
@@ -358,12 +558,16 @@ void SequencePlayer::associateSeek() {
 }
 
 void SequencePlayer::observeSeek(const FrameStats& frame) {
-    if (!seek_ || !seek_->version || frame.sceneVersion != seek_->version || !frame.gaussianCount) {
+    if (!seek_ || !seek_->version || frame.sceneVersion != seek_->version || !frame.gaussianCount ||
+        ((frame.limitedGpuPreview || acceptsPartialFrames()) && !frame.submittedGaussians)) {
         return;
     }
     const auto elapsed = std::chrono::duration<double, std::milli>(now_() - seek_->started).count();
     if (!seek_->firstVisibleMs) {
         seek_->firstVisibleMs = elapsed;
+        if (frame.limitedGpuPreview || acceptsPartialFrames()) {
+            previewFirstVisibleMs_.add(elapsed);
+        }
     }
     if (!frame.refining) {
         firstVisibleMs_.add(seek_->firstVisibleMs);
@@ -373,7 +577,9 @@ void SequencePlayer::observeSeek(const FrameStats& frame) {
                               {"timestampSeconds", seek_->time},
                               {"sceneVersion", qulonglong(frame.sceneVersion)},
                               {"firstVisibleMs", *seek_->firstVisibleMs},
-                              {"targetReadyMs", elapsed}};
+                              {"targetReadyMs", elapsed},
+                              {"limitedGpuPreview", frame.limitedGpuPreview},
+                              {"reducedPlyPreview", frame.reducedPlyPreview}};
         seek_.reset();
     }
 }
@@ -408,21 +614,30 @@ QVariantMap SequencePlayer::statistics() const {
                        {"failedSeeks", qulonglong(failedSeeks_)},
                        {"noOpSeeks", qulonglong(noOpSeeks_)},
                        {"cancelledSeeks", qulonglong(cancelledSeeks_)},
+                       {"supersededPreviewFrames", qulonglong(supersededPreviewFrames_)},
                        {"lastCompletedSeek", lastCompletedSeek_},
                        {"seekFirstVisibleMs", metric(firstVisibleMs_)},
+                       {"previewSeekFirstVisibleMs", metric(previewFirstVisibleMs_)},
                        {"seekTargetReadyMs", metric(targetReadyMs_)}};
+    if (sequence_ || (fdu4d_ && fdu4d_->pageSource)) {
+        result["residentBytes"] = qulonglong(loader_.residentBytes());
+        for (const auto& [name, samples] : loadMetrics_) {
+            result[QString::fromStdString(name)] = metric(samples);
+        }
+    }
+    if (fdu4d_ && fdu4d_->pageSource) {
+        result["pagedFduReads"] = qulonglong(frameReads_);
+        result["residentFduGaussians"] = qulonglong(fdu4d_->count());
+    }
     if (sequence_) {
+        result["prefetchedFrames"] = qulonglong(prefetchedFrames_);
         result["cacheBytes"] = qulonglong(cacheBytes_);
         result["cacheCapacityBytes"] = qulonglong(loader_.limits().sequenceCacheBytes);
-        result["residentBytes"] = qulonglong(loader_.residentBytes());
         result["cacheHits"] = qulonglong(cacheHits_);
         result["cacheLookups"] = qulonglong(cacheLookups_);
         result["cacheEvictions"] = qulonglong(cacheEvictions_);
         result["cacheHitRatio"] =
             cacheLookups_ ? QVariant(double(cacheHits_) / double(cacheLookups_)) : QVariant{};
-        for (const auto& [name, samples] : loadMetrics_) {
-            result[QString::fromStdString(name)] = metric(samples);
-        }
     }
     return result;
 }

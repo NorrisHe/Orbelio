@@ -18,6 +18,7 @@ public:
     NativeProjection& operator=(const NativeProjection&) = delete;
 
     void reserve(std::size_t targetCount);
+    void releaseStorage() noexcept;
     void reserveNormals(std::size_t targetCount, bool withNormals);
     void project(VkCommandBuffer command,
                  const FrameState& frame,
@@ -48,6 +49,10 @@ private:
                                  const NativeSceneUpload& model,
                                  std::uint32_t count,
                                  bool diagnostics) const;
+    void dispatchPages(VkCommandBuffer command,
+                       const NativePipeline& pipeline,
+                       const NativeSceneUpload& model,
+                       ProjectParameters parameters) const;
     void reserveSortStorage(std::size_t targetCount);
     void reserveTelemetryStorage();
     void destroy() noexcept;

@@ -60,6 +60,8 @@ struct FrameStats {
     std::uint64_t submittedGaussians = 0;
     std::uint64_t budgetedGaussians = 0;
     bool refining = false;
+    bool limitedGpuPreview = false;
+    bool reducedPlyPreview = false;
     double orbitDegrees = 0;
     std::shared_ptr<const FrameCapture> capture;
 
@@ -72,6 +74,7 @@ struct FrameStats {
     std::optional<double> gpuRenderMs;
     std::optional<double> temporalEvaluationCpuMs;
     std::optional<double> frameIntervalMs;
+    std::optional<double> presentationIntervalMs;
     double completeFrameMs = 0;
     double cpuSubmitMs = 0.0;
     double gpuWaitMs = 0.0;

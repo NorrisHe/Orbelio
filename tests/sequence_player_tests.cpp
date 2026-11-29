@@ -64,10 +64,12 @@ std::string ply(int count) {
 class Reader final : public orbelio::IAssetReader {
 public:
     std::map<std::string, std::string> assets;
+    std::string lastAsset;
 
     orbelio::BytePool::Lease read(std::string_view asset,
                                   orbelio::BytePool& pool,
                                   std::size_t limit) override {
+        lastAsset = asset;
         const auto entry = assets.find(std::string(asset));
         if (entry == assets.end()) {
             throw std::runtime_error("Missing frame");
@@ -225,6 +227,76 @@ void lowCacheBudget() {
     fixture.frame();
     require(player.frameIndex() == 1 && player.error().isEmpty() && player.cacheBytes() <= 512,
             "Low-budget failure could not recover to a smaller frame");
+}
+
+void playbackPrefetchUsesTheBoundedCache() {
+    Fixture fixture;
+    auto& player = fixture.model.sequencePlayer();
+    player.setPlaying(true);
+    player.advance(.11);
+    fixture.read();
+    fixture.frame();
+    require(player.frameIndex() == 1 && !player.busy() && fixture.worker.tasks.size() == 1,
+            "Playback did not queue exactly one background read");
+    fixture.read();
+    const auto stats = player.statistics();
+    require(stats["prefetchedFrames"].toInt() == 1 &&
+                player.cacheBytes() <= stats["cacheCapacityBytes"].toULongLong() && player.frameIndex() == 1,
+            "Background read changed the displayed frame or escaped the cache budget");
+    player.advance(.1);
+    require(fixture.worker.tasks.empty() && player.cacheHits() > 0, "Playback reread the prefetched frame");
+    fixture.frame();
+    require(player.frameIndex() == 2 && fixture.worker.tasks.size() == 1,
+            "Playback did not reuse the prefetched frame and continue ahead");
+    fixture.reader.assets["C:/test/3.ply"] = "truncated";
+    player.seek(.71);
+    fixture.read();
+    require(player.error().isEmpty() && player.frameIndex() == 2 && fixture.worker.tasks.size() == 1 &&
+                fixture.reader.lastAsset == "C:/test/2.ply",
+            "Superseded prefetch reached the reader or interrupted the newer seek");
+    fixture.read();
+    fixture.frame();
+    require(player.frameIndex() == 7 && player.error().isEmpty(), "New seek did not replace prefetch");
+}
+
+void plyPreviewSkipsObsoleteReadsAndRefinement() {
+    Fixture fixture;
+    auto settings = fixture.viewport.renderSettings();
+    settings.sequencePreview = true;
+    fixture.viewport.setRenderSettings(settings);
+    auto& player = fixture.model.sequencePlayer();
+    player.seek(.21);
+    player.seek(.71);
+    fixture.read();
+    require(fixture.reader.lastAsset == "C:/test/0.ply" && fixture.worker.tasks.size() == 1,
+            "An obsolete PLY preview request reached the reader");
+    fixture.read();
+    auto visible = [&] {
+        auto report = fixture.report();
+        report.frame.refining = true;
+        report.frame.submittedGaussians = 1;
+        fixture.model.acceptFrame(report, {});
+    };
+    visible();
+    require(player.frameIndex() == 7 && player.busy(),
+            "PLY timeline did not publish the first visible batch");
+    player.setPlaying(true);
+    player.advance(.2);
+    require(player.awaitingNewPreviewFrame() && fixture.worker.tasks.size() == 1,
+            "PLY preview waited for obsolete refinement before decoding the next frame");
+    fixture.read();
+    player.advance(.1);
+    require(fixture.viewport.content().sequenceTime == .9,
+            "PLY preview dropped a playback frame before first visibility");
+    visible();
+    require(player.frameIndex() == 9 && fixture.worker.tasks.size() == 1,
+            "PLY partial frame did not advance toward the newest target");
+    player.setPlaying(false);
+    fixture.read();
+    auto final = fixture.report();
+    final.frame.submittedGaussians = final.frame.gaussianCount;
+    fixture.model.acceptFrame(final, {});
+    require(player.frameIndex() == 10 && !player.busy(), "Paused PLY preview did not converge");
 }
 
 void failedReplacementRestoresDisplayedFrame() {
@@ -430,6 +502,52 @@ void fduPlaybackAndAcknowledgement() {
     require(!player.active() && !fixture.viewport.hasScene(), "FDU unload retained dynamic state");
 }
 
+void fduPreviewAdvancesAfterFirstVisibleFrame() {
+    Fixture fixture;
+    auto settings = fixture.viewport.renderSettings();
+    settings.gpuPreviewBytes = 256;
+    fixture.viewport.setRenderSettings(settings);
+    fixture.reader.assets["C:/test/native.fdu4d"] = fdu_fixture::model();
+    fixture.model.loadModel("C:/test/native.fdu4d");
+    fixture.read();
+    auto preview = [&](bool refining) {
+        auto report = fixture.report();
+        report.frame.limitedGpuPreview = true;
+        report.frame.refining = refining;
+        report.frame.submittedGaussians = 1;
+        return report;
+    };
+    fixture.model.acceptFrame(preview(true), {});
+    auto& player = fixture.model.sequencePlayer();
+    require(player.active() && fixture.model.loadState() == "Ready",
+            "FDU preview did not activate at first visibility");
+    player.seek(.125);
+    const auto obsolete = preview(true);
+    player.seek(.375);
+    fixture.model.acceptFrame(obsolete, {});
+    require(player.frameTime() == 0 && fixture.viewport.content().sequenceTime == .375,
+            "An obsolete preview acknowledgement advanced the timeline");
+    fixture.model.acceptFrame(preview(true), {});
+    const auto visible = player.statistics();
+    require(player.frameTime() == .375 && player.busy() &&
+                visible["previewSeekFirstVisibleMs"].toMap()["samples"].toInt() == 1 &&
+                visible["seekTargetReadyMs"].toMap()["samples"].toInt() == 0,
+            "Partial preview did not separate first visibility from convergence");
+    player.setPlaying(true);
+    player.advance(.125);
+    const auto playback = preview(true);
+    player.advance(.125);
+    require(fixture.viewport.sceneVersion() == playback.frame.sceneVersion,
+            "Playback abandoned a target before its first visible frame");
+    fixture.model.acceptFrame(playback, {});
+    require(player.frameTime() == .5 && fixture.viewport.content().sequenceTime == .625,
+            "Playback waited for full refinement after its first preview frame");
+    player.setPlaying(false);
+    fixture.model.acceptFrame(preview(false), {});
+    require(player.frameTime() == .625 && !player.busy() && fixture.worker.tasks.empty(),
+            "Latest preview did not converge after pause");
+}
+
 void retryNotificationMayUnloadTheModel() {
     for (const bool dynamic : {false, true}) {
         Fixture fixture;
@@ -590,6 +708,8 @@ int main(int argc, char** argv) {
         failureAndLifetime();
         allFramesAndLoop();
         lowCacheBudget();
+        playbackPrefetchUsesTheBoundedCache();
+        plyPreviewSkipsObsoleteReadsAndRefinement();
         failedReplacementRestoresDisplayedFrame();
         rejectedReplayRemainsStopped();
         sequenceUploadsDoNotResetPerformanceWarmup();
@@ -598,6 +718,7 @@ int main(int argc, char** argv) {
         frameObserversMayReplaceTheLogicalModel();
         activationPublishesOnlyCompleteStateAndRespectsUnload();
         fduPlaybackAndAcknowledgement();
+        fduPreviewAdvancesAfterFirstVisibleFrame();
         retryNotificationMayUnloadTheModel();
         renderSettingsKeepContentAndScheduleRefinement();
         partialUploadsPreserveRollback();

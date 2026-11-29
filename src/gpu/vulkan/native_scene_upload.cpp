@@ -8,9 +8,65 @@ namespace orbelio {
 namespace {
 constexpr std::size_t positionBytes = 4 * sizeof(float);
 constexpr std::size_t orientationBytes = 8 * sizeof(float);
+constexpr auto previewSelectionSeconds = .25;
+constexpr std::size_t previewSamplesPerPage = 256;
 constexpr VkBufferUsageFlags physicalBufferUsage =
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 constexpr VkBufferUsageFlags modelBufferUsage = physicalBufferUsage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
+std::size_t harmonicBytes(const StaticScene& scene, const GaussianTemporalView& temporal) {
+    const auto coefficients = (scene.shRestCoefficients() + 1) * 3;
+    return (coefficients * (temporal.degree + 1) + std::size_t(temporal.active())) * sizeof(float);
+}
+
+double previewSelectionTime(double time) {
+    return std::floor(time / previewSelectionSeconds) * previewSelectionSeconds;
+}
+
+double temporalPageScore(const GaussianTemporalView& temporal,
+                         std::size_t sourceCount,
+                         std::size_t requestedCount,
+                         std::size_t first) {
+    const auto count = std::min(NativeSceneUpload::pageGaussians, requestedCount - first);
+    const auto samples = std::min(count, previewSamplesPerPage);
+    const auto time = previewSelectionTime(temporal.time);
+    double score = 0;
+    for (std::size_t sample = 0; sample < samples; ++sample) {
+        const auto index = first + sample * count / samples;
+        const auto source = sampledGaussian(index, sourceCount, requestedCount);
+        const auto delta = time - temporal.times[source];
+        score += std::exp(-.5 * delta * delta / temporal.variances[source]);
+    }
+    return score * double(count) / double(samples);
+}
+
+std::vector<std::size_t> previewSources(const StaticScene& scene,
+                                        const GaussianTemporalView& temporal,
+                                        std::size_t requested,
+                                        std::size_t budget) {
+    const auto bytes = 2 * positionBytes + orientationBytes + harmonicBytes(scene, temporal);
+    if (!budget || requested <= budget / bytes) {
+        return {};
+    }
+    constexpr auto pageSize = NativeSceneUpload::pageGaussians;
+    const auto limit = budget / (pageSize * bytes);
+    if (!limit) {
+        throw VulkanError(VK_ERROR_OUT_OF_DEVICE_MEMORY, "FDU preview budget cannot hold one Gaussian page");
+    }
+    std::vector<std::pair<double, std::size_t>> ranked;
+    ranked.reserve((requested + pageSize - 1) / pageSize);
+    for (std::size_t first = 0; first < requested; first += pageSize) {
+        ranked.emplace_back(-temporalPageScore(temporal, scene.count(), requested, first), first / pageSize);
+    }
+    std::partial_sort(ranked.begin(), ranked.begin() + limit, ranked.end());
+    std::vector<std::size_t> selected;
+    selected.reserve(limit);
+    for (std::size_t i = 0; i < limit; ++i) {
+        selected.push_back(ranked[i].second);
+    }
+    std::ranges::sort(selected);
+    return selected;
+}
 
 void validateScene(const StaticScene& scene) {
     const auto count = scene.count();
@@ -28,17 +84,21 @@ NativeSceneUpload::NativeSceneUpload(VmaAllocator allocator, NativeBufferCounts&
     : allocator_(allocator), counts_(counts) {}
 
 NativeSceneUpload::~NativeSceneUpload() {
-    for (auto* resource : {&positions_, &orientations_, &harmonics_, &staging_}) {
-        destroyBuffer(allocator_, *resource);
-    }
+    trimPages(0);
+    destroyBuffer(allocator_, staging_);
+}
+
+std::array<std::size_t, 3> NativeSceneUpload::strides() const {
+    return {positionStride(), orientationBytes, harmonicStride()};
+}
+
+std::size_t NativeSceneUpload::bytesPerGaussian() const {
+    return positionStride() + orientationBytes + harmonicStride();
 }
 
 std::size_t NativeSceneUpload::positionStride() const { return positionBytes * (temporal_.active() ? 2 : 1); }
 
-std::size_t NativeSceneUpload::harmonicStride() const {
-    const auto coefficients = (scene_->shRestCoefficients() + 1) * 3;
-    return (coefficients * (temporal_.degree + 1) + std::size_t(temporal_.active())) * sizeof(float);
-}
+std::size_t NativeSceneUpload::harmonicStride() const { return harmonicBytes(*scene_, temporal_); }
 
 NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
                                                     const GaussianTemporalView& nextTemporal) {
@@ -48,26 +108,106 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
     if (scene_ != frame.scene) {
         validateScene(*frame.scene);
     }
-    const auto nextCount = frame.renderSettings.budgetedCount(frame.scene->count());
-    const bool changed = scene_ != frame.scene || targetCount_ != nextCount ||
-                         temporal_.active() != nextTemporal.active() ||
+    const auto& settings = frame.renderSettings;
+    const bool plyPreview = frame.scene->sourceGaussians != 0;
+    const auto nextBudget = nextTemporal.active() || plyPreview ? settings.gpuPreviewBytes : 0;
+    const auto stride = positionBytes * (nextTemporal.active() ? 2 : 1) + orientationBytes +
+                        harmonicBytes(*frame.scene, nextTemporal);
+    auto nextCount = settings.budgetedCount(frame.scene->count());
+    const bool useSourcePages = nextTemporal.pageSource && nextCount == frame.scene->count();
+    if (nextBudget && (nextTemporal.pageSource || plyPreview) && nextCount > nextBudget / stride) {
+        const auto capacity = nextBudget / stride;
+        nextCount = useSourcePages ? capacity / pageGaussians * pageGaussians : capacity;
+        if (!nextCount) {
+            throw VulkanError(VK_ERROR_OUT_OF_DEVICE_MEMORY, "GPU preview budget cannot hold a model page");
+        }
+    }
+    const bool changed = scene_ != frame.scene || requestedCount_ != nextCount ||
+                         previewBudget_ != nextBudget || temporal_.active() != nextTemporal.active() ||
                          temporal_.degree != nextTemporal.degree || temporal_.period != nextTemporal.period ||
                          temporal_.times.data() != nextTemporal.times.data() ||
                          temporal_.variances.data() != nextTemporal.variances.data() ||
                          temporal_.velocities.data() != nextTemporal.velocities.data() ||
                          temporal_.harmonics.data() != nextTemporal.harmonics.data();
     const bool timeChanged = temporal_.time != nextTemporal.time;
+    const bool previewIntervalChanged =
+        previewSelectionTime(temporal_.time) != previewSelectionTime(nextTemporal.time);
     if (changed) {
+        std::vector<std::size_t> sources;
+        if (useSourcePages) {
+            const auto pageCount = (nextCount + pageGaussians - 1) / pageGaussians;
+            sources.assign(nextTemporal.sourcePages.begin(), nextTemporal.sourcePages.begin() + pageCount);
+        } else if (nextTemporal.active() && !nextTemporal.pageSource) {
+            sources = previewSources(*frame.scene, nextTemporal, nextCount, nextBudget);
+        }
+        const bool samePageSource = useSourcePages && temporal_.pageSource == nextTemporal.pageSource;
+        if (!samePageSource && (!previewSources_.empty() || !sources.empty())) {
+            trimPages(0);
+            previewSources_.clear();
+            destroyBuffer(allocator_, staging_);
+        }
+        if (plyPreview && nextBudget &&
+            (!previewBudget_ || nextBudget < previewBudget_ ||
+             (scene_ && scene_->shDegree != frame.scene->shDegree))) {
+            trimPages(0);
+            destroyBuffer(allocator_, staging_);
+        }
         scene_ = frame.scene;
-        targetCount_ = nextCount;
+        requestedCount_ = nextCount;
+        previewBudget_ = nextBudget;
+        temporal_ = nextTemporal;
+        updatePreview(std::move(sources));
         uploadedCount_ = 0;
         ++uploads_;
-    }
-    temporal_ = nextTemporal;
-    if (changed) {
         return Change::Upload;
     }
+    temporal_ = nextTemporal;
+    if (limitedPreview() && !temporal_.pageSource && previewIntervalChanged) {
+        auto sources = previewSources(*scene_, temporal_, requestedCount_, previewBudget_);
+        if (sources != previewSources_) {
+            updatePreview(std::move(sources));
+            ++uploads_;
+            return Change::Upload;
+        }
+    }
     return timeChanged ? Change::Time : Change::None;
+}
+
+void NativeSceneUpload::updatePreview(std::vector<std::size_t> sources) {
+    if (sources.empty()) {
+        targetCount_ = requestedCount_;
+        return;
+    }
+    std::vector<Page> next(sources.size());
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        const auto old = std::lower_bound(previewSources_.begin(), previewSources_.end(), sources[i]);
+        if (old != previewSources_.end() && *old == sources[i]) {
+            std::swap(next[i], pages_[std::size_t(old - previewSources_.begin())]);
+        }
+    }
+    auto spare = pages_.begin();
+    for (auto& slot : next) {
+        if (slot.ready) {
+            continue;
+        }
+        spare = std::find_if(spare, pages_.end(), [](const Page& page) { return page.buffers[0].handle; });
+        if (spare == pages_.end()) {
+            break;
+        }
+        evictions_ += spare->ready;
+        spare->ready = false;
+        std::swap(slot, *spare++);
+    }
+    trimPages(0);
+    pages_ = std::move(next);
+    if (temporal_.pageSource) {
+        targetCount_ = requestedCount_;
+    } else {
+        const auto last = std::min(pageGaussians, requestedCount_ - sources.back() * pageGaussians);
+        targetCount_ = (sources.size() - 1) * pageGaussians + last;
+    }
+    previewSources_ = std::move(sources);
+    uploadedCount_ = 0;
 }
 
 void NativeSceneUpload::packPosition(std::byte* output, std::size_t source) const {
@@ -115,11 +255,17 @@ void NativeSceneUpload::packHarmonics(std::byte* output, std::size_t source) con
     }
 }
 
-void NativeSceneUpload::packUpload(std::size_t end) {
-    const auto points = end - uploadedCount_;
+void NativeSceneUpload::packUpload(std::size_t first, std::size_t end) {
+    const auto points = end - first;
     auto* bytes = static_cast<std::byte*>(staging_.mapped);
     for (std::size_t i = 0; i < points; ++i) {
-        const auto source = sampledGaussian(uploadedCount_ + i, scene_->count(), targetCount_);
+        const auto slot = first + i;
+        const auto index = limitedPreview() && !temporal_.pageSource
+                               ? previewSources_[slot / pageGaussians] * pageGaussians + slot % pageGaussians
+                               : slot;
+        const auto source = limitedPreview() && temporal_.pageSource
+                                ? index
+                                : sampledGaussian(index, scene_->count(), requestedCount_);
         packPosition(bytes + i * positionStride(), source);
         packOrientation(bytes + points * positionStride() + i * orientationBytes, source);
         packHarmonics(bytes + points * (positionStride() + orientationBytes) + i * harmonicStride(), source);
@@ -127,74 +273,146 @@ void NativeSceneUpload::packUpload(std::size_t end) {
 }
 
 std::size_t NativeSceneUpload::uploadEnd(const FrameState& frame) const {
+    if (limitedPreview()) {
+        return previewUploadEnd();
+    }
     const auto batch = frame.renderSettings.uploadGaussiansPerFrame;
     return batch ? std::min(targetCount_, uploadedCount_ + batch) : targetCount_;
 }
 
+std::size_t NativeSceneUpload::nextMissingPage(std::size_t begin, std::size_t end) const {
+    for (auto offset = begin; offset < end; offset += pageGaussians) {
+        if (!pages_[offset / pageGaussians].ready) {
+            return offset;
+        }
+    }
+    return end;
+}
+
+std::size_t NativeSceneUpload::previewUploadEnd() const {
+    const auto first = nextMissingPage(uploadedCount_, targetCount_);
+    // One page of staging is enough to advance through all already resident pages.
+    return nextMissingPage(std::min(first + pageGaussians, targetCount_), targetCount_);
+}
+
+std::pair<std::size_t, std::size_t> NativeSceneUpload::uploadRange(std::size_t end) const {
+    if (limitedPreview()) {
+        const auto first = nextMissingPage(uploadedCount_, end);
+        return {first, std::min(first + pageGaussians, end)};
+    }
+    return {uploadedCount_, end};
+}
+
 void NativeSceneUpload::reserveUpload(std::size_t end) {
-    const auto points = end - uploadedCount_;
+    const auto [first, last] = uploadRange(end);
+    const auto points = last - first;
     if (!points) {
         return;
     }
-    const auto bytes = points * (positionStride() + orientationBytes + harmonicStride());
+    const auto bytes = points * bytesPerGaussian();
     reserveBuffer(
         allocator_, staging_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, NativeHostAccess::Upload, counts_);
 }
 
+std::size_t NativeSceneUpload::requiredStagingBytes(std::size_t end) const {
+    const auto [first, last] = uploadRange(end);
+    return (last - first) * bytesPerGaussian();
+}
+
 void NativeSceneUpload::recordUpload(VkCommandBuffer command, std::size_t end) {
-    if (end == uploadedCount_) {
+    const auto [first, last] = uploadRange(end);
+    if (first == last) {
         return;
     }
-    const auto points = end - uploadedCount_;
-    const auto bytes = points * (positionStride() + orientationBytes + harmonicStride());
-    packUpload(end);
+    const auto bytes = (last - first) * bytesPerGaussian();
+    packUpload(first, last);
     vkCheck(vmaFlushAllocation(allocator_, staging_.allocation, 0, bytes),
             "vmaFlushAllocation native upload");
-    const std::array<const NativeBuffer*, 3> targets{&positions_, &orientations_, &harmonics_};
-    const std::array strides{positionStride(), orientationBytes, harmonicStride()};
-    std::size_t offset = 0;
-    for (std::size_t i = 0; i < targets.size(); ++i) {
-        const VkBufferCopy copy{offset, uploadedCount_ * strides[i], points * strides[i]};
-        vkCmdCopyBuffer(command, staging_.handle, targets[i]->handle, 1, &copy);
-        offset += points * strides[i];
+    for (auto offset = first; offset < last;) {
+        copyPage(command, offset, first, last);
+        offset += pageGaussians - offset % pageGaussians;
     }
 }
 
-void NativeSceneUpload::reserveModel() {
-    reserveBuffer(allocator_,
-                  positions_,
-                  targetCount_ * positionStride(),
-                  modelBufferUsage,
-                  NativeHostAccess::None,
-                  counts_);
-    reserveBuffer(allocator_,
-                  orientations_,
-                  targetCount_ * orientationBytes,
-                  modelBufferUsage,
-                  NativeHostAccess::None,
-                  counts_);
-    reserveBuffer(allocator_,
-                  harmonics_,
-                  targetCount_ * harmonicStride(),
-                  modelBufferUsage,
-                  NativeHostAccess::None,
-                  counts_);
+void NativeSceneUpload::copyPage(VkCommandBuffer command,
+                                 std::size_t first,
+                                 std::size_t batch,
+                                 std::size_t end) const {
+    const auto& page = pages_[first / pageGaussians].buffers;
+    const auto pageOffset = first % pageGaussians;
+    const auto count = std::min(end - first, pageGaussians - pageOffset);
+    const auto batchCount = end - batch;
+    const auto components = strides();
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < page.size(); ++i) {
+        const auto stride = components[i];
+        const VkBufferCopy copy{offset + (first - batch) * stride, pageOffset * stride, count * stride};
+        vkCmdCopyBuffer(command, staging_.handle, page[i].handle, 1, &copy);
+        offset += batchCount * stride;
+    }
+}
+
+void NativeSceneUpload::destroyPage(Page& page) {
+    evictions_ += page.ready;
+    for (auto& buffer : page.buffers) {
+        destroyBuffer(allocator_, buffer);
+    }
+}
+
+void NativeSceneUpload::trimPages(std::size_t count) {
+    while (pages_.size() > count) {
+        destroyPage(pages_.back());
+        pages_.pop_back();
+    }
+}
+
+void NativeSceneUpload::reserveModel(std::size_t end) {
+    const auto pageCount = (end + pageGaussians - 1) / pageGaussians;
+    if (!limitedPreview()) {
+        trimPages(pageCount);
+        pages_.resize(pageCount);
+    }
+    const auto components = strides();
+    for (std::size_t i = uploadedCount_ / pageGaussians; i < pageCount; ++i) {
+        const auto count = std::min(pageGaussians, targetCount_ - i * pageGaussians);
+        auto& page = pages_[i].buffers;
+        for (std::size_t j = 0; j < page.size(); ++j) {
+            const auto bytes = count * components[j];
+            reserveBuffer(allocator_, page[j], bytes, modelBufferUsage, NativeHostAccess::None, counts_);
+        }
+    }
 }
 
 void NativeSceneUpload::commitUpload(std::size_t end) {
-    if (temporal_.active() && uploadedCount_ != end && end == targetCount_) {
+    if (limitedPreview()) {
+        const auto first = nextMissingPage(uploadedCount_, end);
+        if (first < end) {
+            pages_[first / pageGaussians].ready = true;
+        }
+    } else if (temporal_.active() && uploadedCount_ != end && end == targetCount_) {
         destroyBuffer(allocator_, staging_);
     }
     uploadedCount_ = end;
 }
 
-std::array<VkDeviceAddress, 3> NativeSceneUpload::addresses(DeviceContext context) const {
-    return {bufferAddress(context, positions_),
-            bufferAddress(context, orientations_),
-            bufferAddress(context, harmonics_)};
+std::array<VkDeviceAddress, 3> NativeSceneUpload::addresses(DeviceContext context, std::size_t first) const {
+    const auto& page = pages_[first / pageGaussians].buffers;
+    return {
+        bufferAddress(context, page[0]), bufferAddress(context, page[1]), bufferAddress(context, page[2])};
+}
+
+std::size_t NativeSceneUpload::residentPages() const {
+    return limitedPreview() ? std::ranges::count_if(pages_, &Page::ready)
+                            : (uploadedCount_ + pageGaussians - 1) / pageGaussians;
 }
 
 std::size_t NativeSceneUpload::bytes() const {
-    return positions_.capacity + orientations_.capacity + harmonics_.capacity + staging_.capacity;
+    auto bytes = staging_.capacity;
+    for (const auto& page : pages_) {
+        for (const auto& buffer : page.buffers) {
+            bytes += buffer.capacity;
+        }
+    }
+    return bytes;
 }
 }

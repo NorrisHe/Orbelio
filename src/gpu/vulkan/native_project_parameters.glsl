@@ -15,3 +15,7 @@ layout(push_constant) uniform Parameters {
     Harmonics harmonics;
     Projected projected;
 } p;
+
+uint outputIndex(uint localIndex) {
+    return (p.controls.z & ~3u) + localIndex;
+}

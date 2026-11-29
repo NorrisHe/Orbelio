@@ -67,13 +67,25 @@ public:
         ++sceneVersion_;
     }
 
+    void setFduPages(std::shared_ptr<const Fdu4dScene> scene, double time) {
+        if (scene == fdu4d_) {
+            setFduTime(time);
+            return;
+        }
+        fdu4d_ = std::move(scene);
+        sequenceTime_ = fdu4d_->clampTime(time);
+        ++sceneVersion_;
+    }
+
     unsigned shDegree() const { return spatial() ? spatial()->shDegree : 0; }
 
     bool hasScene() const { return scene_ || fdu4d_; }
 
     std::uint64_t sceneVersion() const { return sceneVersion_; }
 
-    std::size_t gaussianCount() const { return spatial() ? spatial()->count() : 0; }
+    std::size_t gaussianCount() const {
+        return fdu4d_ ? fdu4d_->sourceCount() : scene_ ? scene_->sourceCount() : 0;
+    }
 
     void orbitCamera(float yawDegrees, float pitchDegrees) { camera_.orbit(yawDegrees, pitchDegrees); }
 

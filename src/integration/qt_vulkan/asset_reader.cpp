@@ -23,6 +23,8 @@ public:
 
     std::size_t size() const override { return size_; }
 
+    bool seek(std::size_t offset) override { return offset <= size_ && file_.seek(qint64(offset)); }
+
     void read(std::span<std::byte> destination) override {
         const auto size = static_cast<qint64>(destination.size());
         if (file_.read(reinterpret_cast<char*>(destination.data()), size) != size) {

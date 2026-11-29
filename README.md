@@ -22,6 +22,14 @@ Extract the portable Windows x64 package and run `orbelio_viewer.exe` from the e
 | PLY frame sequence | A `.gsseq` manifest |
 | FDU 4DGS scene | A `.fdu4d` file |
 
+PLY sequences read binary frames in blocks of up to 4 MiB. ASCII PLY frames use the whole-file input budget. During playback, the viewer can prefetch one frame into the decoded-frame cache when space is available. With `--sequence-preview`, playback advances after the first visible batch and an explicit seek cancels obsolete frame reads. Oversized binary frames use a deterministic sample that fits the CPU, cache, and optional `--gpu-preview-mib` residency limits.
+
+Use `--gpu-preview-mib 96` to limit FDU model pages to 96 MiB and prioritize pages by their contribution at the requested time. The viewer decodes selected pages from disk when the model exceeds its preview or CPU limits. `--cpu-budget-mib` bounds decoded CPU residency, including replacement pages, and the separate `--gpu-budget-mib` limit covers staging, rendering buffers, and images. Omit the preview option for full-quality rendering.
+
+`--gpu-preview` chooses a model residency limit from live memory and adjusts it under pressure. The resource panel shows usable memory at 90% of current free memory, the smaller allocation ceiling, and current managed demand. The GPU demand figures cover model data and the current upload. Other rendering allocations have separate rows.
+
+The timing panel reports the interval between frames queued for presentation by Qt separately from render completion and seek latency.
+
 Drag with the left mouse button to orbit and scroll to zoom. With the viewport focused, press **F** to fit the scene or **R** to reset the camera. Use the timeline to play or seek through sequences and 4D scenes.
 
 ## Build from source

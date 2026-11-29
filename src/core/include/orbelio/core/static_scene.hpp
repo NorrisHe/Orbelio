@@ -28,8 +28,11 @@ struct StaticScene {
     float radius = 1;
     std::optional<CenterBounds> centerBounds;
     std::optional<std::array<float, 2>> logScaleRange;
+    std::size_t sourceGaussians = 0;
 
     std::size_t count() const { return opacityLogits.size(); }
+
+    std::size_t sourceCount() const { return sourceGaussians ? sourceGaussians : count(); }
 
     std::size_t shRestCoefficients() const { return shDegree * (shDegree + 2); }
 };

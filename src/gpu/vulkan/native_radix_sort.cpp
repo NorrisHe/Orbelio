@@ -115,6 +115,10 @@ void NativeRadixSort::destroy() noexcept {
     for (auto& pipeline : visiblePass_) {
         destroyPipeline(context_, pipeline);
     }
+    releaseStorage();
+}
+
+void NativeRadixSort::releaseStorage() noexcept {
     for (auto& buffer : buffers_) {
         destroyBuffer(allocator_, buffer);
     }
