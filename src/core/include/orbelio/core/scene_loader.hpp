@@ -10,6 +10,7 @@
 #include <string>
 #include <chrono>
 #include <optional>
+#include <stop_token>
 
 namespace orbelio {
 struct SceneLoadTimings {
@@ -49,9 +50,22 @@ public:
 
     std::size_t residentBytes() const { return resident_.usedBytes(); }
 
-    bool load(std::string asset, Completion completion);
+    std::size_t residentAvailableBytes() const { return resident_.availableBytes(); }
+
+    std::size_t residentPeakBytes() const { return resident_.peakBytes(); }
+
+    void setGpuPreviewBytes(std::size_t bytes) { limits_.gpuPreviewBytes = bytes; }
+
+    bool load(std::string asset, Completion completion, std::stop_token stop = {});
+    bool loadPlyFrame(std::string asset, Completion completion, std::stop_token stop = {});
+    bool loadFduPages(std::shared_ptr<const FduPageSource> source,
+                      std::vector<std::size_t> pages,
+                      Completion completion,
+                      std::stop_token stop = {});
 
 private:
+    struct Request;
+    bool enqueue(Request request, Completion completion, std::stop_token stop);
     ModelLimits limits_;
     MemoryBudget resident_;
     IExecutor& worker_;

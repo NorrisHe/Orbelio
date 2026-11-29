@@ -11,6 +11,8 @@ public:
     virtual ~IAssetStream() = default;
     virtual std::size_t size() const = 0;
     virtual void read(std::span<std::byte> destination) = 0;
+
+    virtual bool seek(std::size_t) { return false; }
 };
 
 class IAssetReader {

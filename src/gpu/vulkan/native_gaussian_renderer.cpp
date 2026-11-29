@@ -33,6 +33,8 @@ struct PreparedFrame {
     CameraView camera;
     NativeCapturePlan capture;
     std::size_t uploadEnd = 0;
+    std::size_t capacity = 0;
+    std::size_t requiredStagingBytes = 0;
     bool sample = false;
 };
 }
@@ -45,6 +47,7 @@ struct NativeGaussianRenderer::Impl {
     NativeRasterizer rasterizer;
     NativeFrameCommands commands;
     Clock::time_point lastCounterSample;
+    std::size_t lastPreviewBudget = 0;
 
     Impl(DeviceContext context, VmaAllocator allocator, std::string_view directory)
         : model(allocator, counts), projection(context, allocator, counts, directory),
@@ -54,10 +57,10 @@ struct NativeGaussianRenderer::Impl {
     void reserveMandatoryStorage(const FrameState& frame,
                                  const PreparedFrame& prepared,
                                  FrameReport& report) {
-        model.reserveModel();
-        projection.reserve(model.targetCount());
+        model.reserveModel(prepared.uploadEnd);
+        projection.reserve(prepared.capacity);
         output.reserveTargets(frame, prepared.capture.count != 0, report);
-        projection.reserveNormals(model.targetCount(), output.targets().hasNormals());
+        projection.reserveNormals(prepared.capacity, output.targets().hasNormals());
         rasterizer.ensureNormals();
         model.reserveUpload(prepared.uploadEnd);
         output.reserveCapture(frame, prepared.capture);
@@ -83,6 +86,13 @@ struct NativeGaussianRenderer::Impl {
         PreparedFrame prepared{};
         prepared.camera = cameraView(frame.camera, frame.width, frame.height);
         const auto change = model.select(frame, temporal);
+        const auto previewBudget =
+            temporal.active() || frame.scene->sourceGaussians ? frame.renderSettings.gpuPreviewBytes : 0;
+        if (previewBudget && previewBudget < lastPreviewBudget) {
+            projection.releaseStorage();
+            rasterizer.releaseTiles();
+        }
+        lastPreviewBudget = previewBudget;
         if (change == NativeSceneUpload::Change::Upload) {
             rasterizer.clearRejection();
         }
@@ -92,6 +102,10 @@ struct NativeGaussianRenderer::Impl {
         }
         const bool pending = output.capturePending(frame);
         prepared.uploadEnd = model.uploadEnd(frame);
+        prepared.requiredStagingBytes = model.requiredStagingBytes(prepared.uploadEnd);
+        constexpr auto pageSize = NativeSceneUpload::pageGaussians;
+        const auto alignedEnd = ((prepared.uploadEnd + pageSize - 1) / pageSize) * pageSize;
+        prepared.capacity = std::min(alignedEnd, model.targetCount());
         const bool complete = prepared.uploadEnd == model.targetCount();
         if (pending) {
             const auto capture = nativeCapturePlan(frame);
@@ -102,7 +116,7 @@ struct NativeGaussianRenderer::Impl {
         prepared.sample = changed || pending || (model.uploadedCount() < model.targetCount() && complete) ||
                           Clock::now() - lastCounterSample >= counterInterval;
         reserveFrameStorage(frame, prepared, report);
-        if (rasterizer.prepare(frame, model.targetCount(), projection.normalStorageBytes())) {
+        if (rasterizer.prepare(frame, prepared.capacity, projection.normalStorageBytes())) {
             prepared.sample = true;
         }
         return prepared;
@@ -169,12 +183,15 @@ struct NativeGaussianRenderer::Impl {
         output.readCapture(frame, prepared.capture);
     }
 
-    void fillReport(const FrameState& state, FrameReport& report) const {
+    void fillReport(const FrameState& state, FrameReport& report, const PreparedFrame& prepared) const {
         auto& frame = report.frame;
-        frame.gaussianCount = model.scene().count();
+        frame.gaussianCount = model.scene().sourceCount();
+        frame.reducedPlyPreview =
+            model.scene().sourceGaussians && model.scene().sourceCount() != model.targetCount();
         frame.submittedGaussians = model.uploadedCount();
         frame.budgetedGaussians = model.targetCount();
         frame.refining = frame.submittedGaussians < frame.budgetedGaussians;
+        frame.limitedGpuPreview = model.limitedPreview();
         frame.sceneUploads = model.uploads();
         frame.orbitDegrees = std::fmod(state.camera.yawDegrees + fullTurnDegrees, fullTurnDegrees);
         frame.temporalEvaluationCpuMs.reset();
@@ -183,6 +200,14 @@ struct NativeGaussianRenderer::Impl {
         stats.gsBufferReuses = counts.reuses;
         stats.gsGrowths = counts.growths;
         stats.modelBytes = model.bytes();
+        stats.modelStagingBytes = model.stagingBytes();
+        stats.modelResidentBytes = stats.modelBytes - stats.modelStagingBytes;
+        stats.modelRequiredBytes = model.requiredModelBytes();
+        stats.modelRequiredStagingBytes = prepared.requiredStagingBytes;
+        stats.modelResidentPages = model.residentPages();
+        stats.modelPageEvictions = model.evictions();
+        stats.gpuPreviewBudgetBytes =
+            (frame.limitedGpuPreview || frame.reducedPlyPreview) ? state.renderSettings.gpuPreviewBytes : 0;
         stats.preprocessingBytes = projection.preprocessingBytes();
         stats.sortingBytes = projection.sortingBytes() + rasterizer.sortingBytes();
         stats.pixelBytes = output.targets().bytes();
@@ -204,7 +229,7 @@ struct NativeGaussianRenderer::Impl {
         model.commitUpload(prepared.uploadEnd);
         output.completeSubmission();
         readResults(frame, report, prepared);
-        fillReport(frame, report);
+        fillReport(frame, report, prepared);
     }
 };
 

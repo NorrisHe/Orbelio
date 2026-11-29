@@ -107,6 +107,13 @@ void NativeProjection::reserve(std::size_t targetCount) {
     reserveTelemetryStorage();
 }
 
+void NativeProjection::releaseStorage() noexcept {
+    sorter_.releaseStorage();
+    for (auto* buffer : {&projected_, &projectedNormals_, &keys_, &indices_}) {
+        destroyBuffer(allocator_, *buffer);
+    }
+}
+
 void NativeProjection::reserveSortStorage(std::size_t targetCount) {
     reserveBuffer(allocator_,
                   keys_,
@@ -176,9 +183,30 @@ NativeProjection::ProjectParameters NativeProjection::parameters(const FrameStat
                            (std::uint32_t(temporal.active()) << 2) | (std::uint32_t(diagnostics) << 3) |
                            (std::uint32_t(frame.renderSettings.separateShading) << 4) |
                            (temporal.degree << 8)};
-    const auto addresses = model.addresses(context_);
-    result.addresses = {addresses[0], addresses[1], addresses[2], bufferAddress(context_, projected_)};
+    result.addresses[3] = bufferAddress(context_, projected_);
     return result;
+}
+
+void NativeProjection::dispatchPages(VkCommandBuffer command,
+                                     const NativePipeline& pipeline,
+                                     const NativeSceneUpload& model,
+                                     ProjectParameters parameters) const {
+    static_assert(NativeSceneUpload::pageGaussians % projectGroupSize == 0);
+    static_assert(std::uint32_t(AttributeView::Scale) == 3);
+    const auto count = parameters.controls[0];
+    const auto attribute = parameters.controls[2];
+    constexpr auto pageSize = std::uint32_t(NativeSceneUpload::pageGaussians);
+    for (std::uint32_t first = 0; first < count; first += pageSize) {
+        const auto length = std::min(count - first, pageSize);
+        parameters.controls[0] = length;
+        // The attribute uses the two low bits of the aligned output offset.
+        parameters.controls[2] = first | attribute;
+        const auto addresses = model.addresses(context_, first);
+        std::copy(addresses.begin(), addresses.end(), parameters.addresses.begin());
+        vkCmdPushConstants(
+            command, pipeline.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);
+        vkCmdDispatch(command, (length + projectGroupSize - 1) / projectGroupSize, 1, 1);
+    }
 }
 
 void NativeProjection::project(VkCommandBuffer command,
@@ -208,14 +236,7 @@ void NativeProjection::project(VkCommandBuffer command,
                       VK_PIPELINE_BIND_POINT_COMPUTE,
                       {&keys_, &indices_, &counter_, &projectionSettings_},
                       normalBuffer);
-    const auto projectParameters = parameters(frame, camera, model, count, diagnostics);
-    vkCmdPushConstants(command,
-                       pipeline.layout,
-                       VK_SHADER_STAGE_COMPUTE_BIT,
-                       0,
-                       sizeof(projectParameters),
-                       &projectParameters);
-    vkCmdDispatch(command, (count + projectGroupSize - 1) / projectGroupSize, 1, 1);
+    dispatchPages(command, pipeline, model, parameters(frame, camera, model, count, diagnostics));
     nativeMemoryBarrier(command,
                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                         VK_ACCESS_SHADER_WRITE_BIT,
@@ -234,9 +255,7 @@ void NativeProjection::shade(VkCommandBuffer command,
         return;
     }
     bindNativeBuffers(command, shading_, VK_PIPELINE_BIND_POINT_COMPUTE, {&projectionSettings_});
-    const auto settings = parameters(frame, camera, model, count, diagnostics);
-    vkCmdPushConstants(command, shading_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(settings), &settings);
-    vkCmdDispatch(command, (count + projectGroupSize - 1) / projectGroupSize, 1, 1);
+    dispatchPages(command, shading_, model, parameters(frame, camera, model, count, diagnostics));
     nativeMemoryBarrier(command,
                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                         VK_ACCESS_SHADER_WRITE_BIT,

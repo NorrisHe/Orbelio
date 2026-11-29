@@ -10,6 +10,7 @@ Rectangle {
     readonly property var sequenceStats: appModel.timeline.statistics
     readonly property var timings: [
         ["CPU 完成帧", "completeFrameMs"], ["完成帧间隔", "completedIntervalMs"],
+        ["Qt 送显间隔", "presentationIntervalMs"],
         ["CPU 引擎（含等待）", "engineBlockingMs"], ["CPU Qt 合成区间", "qtCompositionCpuSpanMs"],
         ["后端等待", "backendWaitMs"], ["Qt 完成等待", "qtCompletionWaitMs"],
         ["全部 GPU 等待", "allGpuWaitsMs"], ["查询读回", "queryReadbackCpuMs"],
@@ -19,6 +20,10 @@ Rectangle {
         ["GPU GS 阶段合计", "gpuGsStagesMs"]
     ]
     readonly property var allocations: [
+        ["CPU 可用上限", "CPU usable maximum"], ["CPU 可申请上限", "CPU application maximum"],
+        ["CPU 当前需求", "CPU required"], ["CPU 已分配", "CPU allocated"],
+        ["GPU 可用上限", "GPU usable maximum"], ["GPU 模型可申请上限", "GPU model application maximum"],
+        ["GPU 模型与上传需求", "GPU model required"],
         ["模型", "Model buffers"], ["预处理", "Preprocess buffers"],
         ["排序临时资源", "Sort scratch"], ["像素与视口目标", "Pixel buffers + target"],
         ["统计与截图", "Statistics / capture"], ["GS 预留 / 扩容", "GS reserved / growths"],
@@ -123,7 +128,10 @@ Rectangle {
             RowLayout {
                 objectName: "renderBudgetProgress"
                 Layout.fillWidth: true
-                Text { text: panel.perf.refining ? "上传中" : "已提交"; color: editor.muted; font.pixelSize: 11; Layout.fillWidth: true }
+                Text {
+                    text: panel.perf.refining ? "上传中" : panel.perf.reducedPlyPreview ? "预算预览" : "已提交"
+                    color: editor.muted; font.pixelSize: 11; Layout.fillWidth: true
+                }
                 Text {
                     Layout.preferredWidth: 150; horizontalAlignment: Text.AlignRight
                     text: (panel.perf.submittedGaussians ?? 0) + " / " + (panel.perf.budgetedGaussians ?? 0)

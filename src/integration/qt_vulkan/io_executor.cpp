@@ -3,9 +3,9 @@
 #include <exception>
 
 namespace orbelio {
-QtIoExecutor::QtIoExecutor(std::size_t maxTasks, std::size_t maxBytes)
+QtIoExecutor::QtIoExecutor(std::size_t maxTasks, std::size_t maxBytes, int workerCount)
     : maxTasks_(maxTasks), maxBytes_(maxBytes) {
-    pool_.setMaxThreadCount(1);
+    pool_.setMaxThreadCount(workerCount);
     pool_.setExpiryTimeout(-1);
     pool_.setObjectName("Orbelio.IO");
 }

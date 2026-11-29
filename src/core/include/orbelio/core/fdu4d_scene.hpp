@@ -3,6 +3,27 @@
 #include <memory>
 
 namespace orbelio {
+struct FduPageSource {
+    static constexpr std::size_t pageGaussians = 65'536;
+    static constexpr std::size_t samplesPerPage = 256;
+
+    struct Sample {
+        float time;
+        float variance;
+    };
+
+    MemoryBudget::Reservation memory;
+    std::string asset;
+    std::array<std::byte, 64> header{};
+    std::size_t sourceCount = 0;
+    std::size_t fileBytes = 0;
+    std::size_t pageLimit = 0;
+    std::size_t gpuBytesPerPage = 0;
+    std::vector<Sample> samples;
+
+    std::vector<std::size_t> pagesAt(double time, std::size_t gpuBudget = 0) const;
+};
+
 // A conditional representation: covariance is constant, mean and appearance vary with time.
 struct Fdu4dScene {
     StaticScene spatial;
@@ -17,8 +38,12 @@ struct Fdu4dScene {
     double startTime = 0;
     double endTime = 1;
     double sampleRate = 30;
+    std::shared_ptr<const FduPageSource> pageSource;
+    std::vector<std::size_t> sourcePages;
 
     std::size_t count() const { return spatial.count(); }
+
+    std::size_t sourceCount() const { return pageSource ? pageSource->sourceCount : count(); }
 
     int sampleCount() const;
     int sampleAt(double time) const;

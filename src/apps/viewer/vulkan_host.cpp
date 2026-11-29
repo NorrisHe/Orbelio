@@ -203,4 +203,31 @@ VulkanHost::~VulkanHost() {
         vkDestroyDevice(context_.device, nullptr);
     }
 }
+
+GpuMemorySample VulkanHost::memorySample() const {
+    VkPhysicalDeviceProperties device{};
+    vkGetPhysicalDeviceProperties(context_.physicalDevice, &device);
+    auto memory =
+        vkInfo<VkPhysicalDeviceMemoryProperties2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2);
+    auto budgets = vkInfo<VkPhysicalDeviceMemoryBudgetPropertiesEXT>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT);
+    memory.pNext = context_.memoryBudgetEnabled ? &budgets : nullptr;
+    vkGetPhysicalDeviceMemoryProperties2(context_.physicalDevice, &memory);
+    GpuMemorySample result{};
+    result.sharesHostMemory = device.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
+                              device.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+    for (std::uint32_t i = 0; i < memory.memoryProperties.memoryHeapCount; ++i) {
+        const auto& heap = memory.memoryProperties.memoryHeaps[i];
+        if (!(heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
+            continue;
+        }
+        result.localCapacity = std::max(result.localCapacity, std::size_t(heap.size));
+        if (budgets.heapBudget[i]) {
+            const auto limit = std::min(heap.size, budgets.heapBudget[i]);
+            const auto slack = limit - std::min(limit, budgets.heapUsage[i]);
+            result.localAvailable = std::max(result.localAvailable.value_or(0), std::size_t(slack));
+        }
+    }
+    return result;
+}
 } // namespace orbelio

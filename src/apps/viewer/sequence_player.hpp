@@ -33,6 +33,7 @@ public:
                    ViewportState& viewport,
                    QObject* parent = nullptr,
                    SceneLoader::Now now = SceneLoader::Clock::now);
+    ~SequencePlayer() override;
 
     bool active() const { return sequence_ || fdu4d_; }
 
@@ -42,9 +43,11 @@ public:
 
     bool busy() const {
         if (fdu4d_) {
-            return suspended_ || pending_ || requestedTime_ != displayedTime_;
+            return suspended_ || pending_ || (fdu4d_->pageSource && read_) ||
+                   requestedTime_ != displayedTime_;
         }
-        return active() && (suspended_ || readPending_ || pending_ || desiredIndex_ != displayedIndex_);
+        return active() &&
+               (suspended_ || pending_ || desiredIndex_ != displayedIndex_ || (read_ && !read_->prefetch));
     }
 
     double requestedTime() const { return requestedTime_; }
@@ -67,6 +70,8 @@ public:
 
     qulonglong cacheBytes() const { return cacheBytes_; }
 
+    std::size_t discardableCacheBytes() const;
+
     qulonglong cacheHits() const { return cacheHits_; }
 
     qulonglong frameReads() const { return frameReads_; }
@@ -75,8 +80,12 @@ public:
 
     QVariantMap statistics() const;
 
+    bool awaitingNewPreviewFrame() const {
+        return acceptsPartialFrames() && read_ && !read_->prefetch && desiredIndex_ != displayedIndex_;
+    }
+
     ViewportState::ContentSnapshot confirmedContent() const {
-        return pending_ ? pending_->previous : viewport_.content();
+        return pending_ && !pending_->visible ? pending_->previous : viewport_.content();
     }
 
     QString frameAsset() const {
@@ -90,6 +99,8 @@ public:
     void clear();
     void setPlaying(bool enabled);
     void setLooping(bool enabled);
+    void previewBudgetChanged();
+    void trimCache(std::size_t bytes);
     Q_INVOKABLE void seek(double seconds);
     Q_INVOKABLE void step(int direction);
     void advance(double seconds);
@@ -109,6 +120,14 @@ private:
         std::uint64_t version = 0;
         double time = 0;
         ViewportState::ContentSnapshot previous;
+        bool visible = false;
+    };
+
+    struct PendingRead {
+        std::size_t index = 0;
+        bool prefetch = false;
+        std::stop_source stop;
+        std::vector<std::size_t> pages;
     };
 
     struct SeekRequest {
@@ -122,8 +141,19 @@ private:
 
     void request(double seconds);
     void dispatch();
-    void finishRead(std::uint64_t generation, std::size_t index, SceneLoadResult result);
-    void present(std::size_t index, std::shared_ptr<const StaticScene> scene);
+    bool advancePlyPreview();
+    bool acceptsPartialFrames() const;
+    void commitDisplayedFrame();
+    void dispatchFdu();
+    void requestFduPages(std::vector<std::size_t> pages);
+    void finishFduRead(std::uint64_t generation, SceneLoadResult result);
+    void prefetchNext();
+    bool queueRead(std::size_t index, bool prefetch);
+    void finishRead(std::uint64_t generation, SceneLoadResult result);
+    void finishPrefetch(std::size_t index, SceneLoadResult result);
+    void present(std::size_t index,
+                 std::shared_ptr<const StaticScene> scene,
+                 std::shared_ptr<const Fdu4dScene> fduPages = {});
     void cache(std::size_t index, std::shared_ptr<const StaticScene> scene);
     void makeReadHeadroom();
     void restorePendingFrame();
@@ -134,6 +164,7 @@ private:
     void addLoadTimings(const SceneLoadTimings& timings);
     void cancelSeek();
     void evict(std::map<std::size_t, CacheEntry>::iterator entry);
+    bool evictOldestUnused();
     SceneLoader& loader_;
     ViewportState& viewport_;
     std::shared_ptr<const PlySequence> sequence_;
@@ -146,10 +177,11 @@ private:
     std::size_t cacheBytes_ = 0;
     std::uint64_t cacheHits_ = 0;
     std::uint64_t frameReads_ = 0;
+    std::uint64_t prefetchedFrames_ = 0;
     std::uint64_t useSerial_ = 0;
     std::uint64_t generation_ = 0;
     double requestedTime_ = 0;
-    bool readPending_ = false;
+    std::optional<PendingRead> read_;
     bool suspended_ = false;
     bool looping_ = false;
     QString error_;
@@ -163,9 +195,11 @@ private:
     std::uint64_t failedSeeks_ = 0;
     std::uint64_t noOpSeeks_ = 0;
     std::uint64_t cancelledSeeks_ = 0;
+    std::uint64_t supersededPreviewFrames_ = 0;
     std::uint64_t cacheLookups_ = 0;
     std::uint64_t cacheEvictions_ = 0;
     RollingMetric firstVisibleMs_;
+    RollingMetric previewFirstVisibleMs_;
     RollingMetric targetReadyMs_;
     std::map<std::string, RollingMetric, std::less<>> loadMetrics_;
     QVariantMap lastCompletedSeek_;

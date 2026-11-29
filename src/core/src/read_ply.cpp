@@ -1,4 +1,5 @@
 #include "model_decode_internal.hpp"
+#include <orbelio/core/render_settings.hpp>
 #include <charconv>
 #include <cctype>
 #include <sstream>
@@ -199,7 +200,11 @@ class Cursor {
 public:
     Cursor(std::span<const std::byte> data, const Header& header)
         : bytes_(data), text_(reinterpret_cast<const char*>(data.data()), data.size()), at_(header.offset),
-          ascii_(header.ascii), little_(header.little) {}
+          size_(data.size()), ascii_(header.ascii), little_(header.little) {}
+
+    Cursor(IAssetStream& stream, std::span<std::byte> buffer, const Header& header)
+        : bytes_(buffer), stream_(&stream), buffer_(buffer), at_(header.offset), size_(stream.size()),
+          ascii_(false), little_(header.little) {}
 
     double scalar(Scalar type) {
         if (ascii_) {
@@ -231,7 +236,7 @@ public:
             return scalar(property.type);
         }
         const auto count = scalar(property.countType);
-        require(count >= 0 && count <= bytes_.size(), "Oversized PLY list");
+        require(count >= 0 && count <= size_, "Oversized PLY list");
         for (std::size_t i = 0; i < count; ++i) {
             scalar(property.type);
         }
@@ -242,14 +247,60 @@ public:
         if (ascii_) {
             skipSpace();
         }
-        require(at_ == text_.size(), "Trailing PLY payload");
+        require(at_ == size_, "Trailing PLY payload");
+    }
+
+    void skipBytes(std::size_t count) {
+        require(count <= size_ - at_, "Truncated PLY payload");
+        const auto target = at_ + count;
+        auto bufferedEnd = blockStart_ + bytes_.size();
+        if (stream_ && target > bufferedEnd && target - bufferedEnd >= buffer_.size() &&
+            stream_->seek(target)) {
+            blockStart_ = target;
+            bytes_ = Bytes({});
+            bufferedEnd = target;
+        }
+        while (target > bufferedEnd) {
+            refill(bufferedEnd);
+            bufferedEnd = blockStart_ + bytes_.size();
+        }
+        at_ = target;
     }
 
 private:
+    void refill(std::size_t offset) {
+        blockStart_ = offset;
+        const auto next = buffer_.first(std::min(buffer_.size(), size_ - offset));
+        stream_->read(next);
+        bytes_ = Bytes(next);
+    }
+
     template <class T> double binary() {
-        const auto value = bytes_.read<T>(at_, little_);
+        const auto offset = at_ - blockStart_;
+        if (stream_ && sizeof(T) > bytes_.size() - offset) {
+            return readAcrossBlocks<T>(offset);
+        }
+        const auto value = bytes_.read<T>(offset, little_);
         at_ += sizeof(T);
         return value;
+    }
+
+    template <class T> double readAcrossBlocks(std::size_t offset) {
+        require(sizeof(T) <= size_ - at_, "Truncated model payload");
+        std::array<std::byte, sizeof(T)> value{};
+        std::size_t written = 0;
+        while (written < value.size()) {
+            const auto count = std::min(value.size() - written, bytes_.size() - offset);
+            const auto part = bytes_.slice(offset, count);
+            std::copy(part.begin(), part.end(), value.begin() + written);
+            written += count;
+            at_ += count;
+            if (written < value.size()) {
+                refill(at_);
+                offset = 0;
+            }
+        }
+        return Bytes(value).read<T>(0, little_);
     }
 
     void skipSpace() {
@@ -280,7 +331,11 @@ private:
 
     Bytes bytes_;
     std::string_view text_;
+    IAssetStream* stream_ = nullptr;
+    std::span<std::byte> buffer_;
     std::size_t at_;
+    std::size_t size_;
+    std::size_t blockStart_ = 0;
     bool ascii_;
     bool little_;
 };
@@ -292,6 +347,30 @@ const Element* findElement(const Header& header, std::string_view name) {
         }
     }
     return nullptr;
+}
+
+StaticScene createPlyScene(DecodeContext& context, std::size_t source, unsigned degree, std::string format) {
+    auto count = source;
+    if (context.plyPreview) {
+        const auto& limits = context.limits;
+        const auto cpuBytes = std::min({limits.decodedBytes - context.temporaryBytes,
+                                        limits.sequenceCacheBytes,
+                                        limits.residentBytes / 3,
+                                        context.resident.availableBytes()});
+        count = std::min(count, cpuBytes / context.sceneBytes(1, degree));
+        if (limits.gpuPreviewBytes) {
+            constexpr auto positionAndOrientationFloats = 12uz;
+            const auto shFloats = (degree + 1) * (degree + 1) * 3;
+            count = std::min(
+                count, limits.gpuPreviewBytes / ((positionAndOrientationFloats + shFloats) * sizeof(float)));
+        }
+        require(count != 0, "PLY Sequence preview budget cannot hold a Gaussian");
+    }
+    auto scene = context.createScene(count, degree, std::move(format));
+    if (context.plyPreview) {
+        scene.sourceGaussians = source;
+    }
+    return scene;
 }
 
 int propertyIndex(const Element& element, std::string_view name) {
@@ -478,13 +557,19 @@ void readPackedVertices(Cursor& cursor,
         require(index >= 0 && vertex.properties[index].type == Scalar::u32, "Invalid packed PLY property");
         mapping[index] = static_cast<int>(i);
     }
-    for (std::size_t i = 0; i < vertex.count; ++i) {
+    constexpr auto rowBytes = sizeof(std::uint32_t) * names.size();
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < scene.count(); ++i) {
+        const auto source = sampledGaussian(i, vertex.count, scene.count());
+        cursor.skipBytes(checkedProduct(source - next, rowBytes));
         std::array<std::uint32_t, 4> words{};
         for (std::size_t j = 0; j < names.size(); ++j) {
             words[mapping[j]] = static_cast<std::uint32_t>(cursor.property(vertex.properties[j]));
         }
-        unpackVertex(scene, i, words, frames[i / chunkSize]);
+        unpackVertex(scene, i, words, frames[source / chunkSize]);
+        next = source + 1;
     }
+    cursor.skipBytes(checkedProduct(vertex.count - next, rowBytes));
 }
 
 void readCompressedSh(Cursor& cursor, const Element& sh, StaticScene& scene) {
@@ -497,13 +582,18 @@ void readCompressedSh(Cursor& cursor, const Element& sh, StaticScene& scene) {
                 "Invalid compressed PLY SH property");
         targets[property] = (i % (rest / 3)) * 3 + i / (rest / 3);
     }
+    std::size_t next = 0;
     for (std::size_t i = 0; i < scene.count(); ++i) {
+        const auto source = sampledGaussian(i, sh.count, scene.count());
+        cursor.skipBytes(checkedProduct(source - next, rest));
         for (std::size_t j = 0; j < rest; ++j) {
             const auto code = static_cast<unsigned>(cursor.property(sh.properties[j]));
             const auto normalized = code == 0 ? 0.f : code == byteMask ? 1.f : (float(code) + .5f) / 256.f;
             scene.shRest[i * rest + targets[j]] = (normalized - .5f) * compressedShRange;
         }
+        next = source + 1;
     }
+    cursor.skipBytes(checkedProduct(sh.count - next, rest));
 }
 
 StaticScene compressed(Cursor& cursor, const Header& header, DecodeContext& context, const Element& vertex) {
@@ -516,14 +606,84 @@ StaticScene compressed(Cursor& cursor, const Header& header, DecodeContext& cont
     require(header.elements.size() == (sh ? 3uz : 2uz) && &header.elements[1] == &vertex &&
                 (!sh || (sh == &header.elements.back() && sh->count == vertex.count)),
             "Invalid compressed PLY elements");
-    auto scene = context.createScene(vertex.count, shDegreeForRest(rest), "Compressed PLY");
     WorkingReservation framesMemory(
         context, checkedProduct(chunks->count, sizeof(std::array<float, chunkComponents>)));
+    auto scene = createPlyScene(context, vertex.count, shDegreeForRest(rest), "Compressed PLY");
     const auto frames = readChunks(cursor, *chunks);
     readPackedVertices(cursor, vertex, frames, scene);
     if (sh) {
         readCompressedSh(cursor, *sh, scene);
     }
+    return scene;
+}
+
+std::size_t fixedRowBytes(const Element& element) {
+    constexpr std::array<std::size_t, 8> scalarBytes{1, 1, 2, 2, 4, 4, 4, 8};
+    std::size_t bytes = 0;
+    for (const auto& property : element.properties) {
+        if (property.list) {
+            return 0;
+        }
+        bytes += scalarBytes[std::size_t(property.type)];
+    }
+    return bytes;
+}
+
+void skipRows(Cursor& cursor, const Element& element, std::size_t count, std::size_t stride) {
+    if (stride) {
+        cursor.skipBytes(checkedProduct(count, stride));
+        return;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        for (const auto& property : element.properties) {
+            cursor.property(property);
+        }
+    }
+}
+
+void readOrdinaryVertices(Cursor& cursor,
+                          const Element& vertex,
+                          const std::vector<Target>& targets,
+                          StaticScene& scene,
+                          bool ascii) {
+    const auto stride = ascii ? 0 : fixedRowBytes(vertex);
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < scene.count(); ++i) {
+        const auto source = sampledGaussian(i, vertex.count, scene.count());
+        skipRows(cursor, vertex, source - next, stride);
+        for (std::size_t property = 0; property < vertex.properties.size(); ++property) {
+            storeOrdinary(scene,
+                          i,
+                          targets[property],
+                          static_cast<float>(cursor.property(vertex.properties[property])));
+        }
+        next = source + 1;
+    }
+    skipRows(cursor, vertex, vertex.count - next, stride);
+}
+
+StaticScene ordinary(Cursor& cursor, const Header& header, DecodeContext& context, const Element& vertex) {
+    const auto rest = restCount(vertex);
+    const auto targets = ordinaryTargets(vertex, rest);
+    auto scene = createPlyScene(
+        context, vertex.count, shDegreeForRest(rest), header.ascii ? "ASCII PLY" : "Binary PLY");
+    for (const auto& element : header.elements) {
+        if (&element == &vertex) {
+            readOrdinaryVertices(cursor, vertex, targets, scene, header.ascii);
+        } else if (!element.properties.empty()) {
+            skipRows(cursor, element, element.count, 0);
+        }
+    }
+    return scene;
+}
+
+StaticScene readPayload(Cursor& cursor, const Header& header, DecodeContext& context) {
+    const auto* vertex = findElement(header, "vertex");
+    require(vertex && vertex->count, "Missing PLY Gaussian vertices");
+    auto scene = findElement(header, "chunk") ? compressed(cursor, header, context, *vertex)
+                                              : ordinary(cursor, header, context, *vertex);
+    cursor.finish();
+    scene.antialiased = header.antialiased;
     return scene;
 }
 }
@@ -532,33 +692,26 @@ StaticScene readPly(std::span<const std::byte> data, DecodeContext& context) {
     require(data.size() >= 4 && std::memcmp(data.data(), "ply", 3) == 0, "Not a PLY file");
     WorkingReservation headerMemory(context, std::min(headerByteLimit, data.size()) * headerWorkingFactor);
     const auto header = readHeader(data, context.limits);
-    const auto* vertex = findElement(header, "vertex");
-    require(vertex && vertex->count, "Missing PLY Gaussian vertices");
     Cursor cursor(data, header);
-    StaticScene scene{};
-    if (findElement(header, "chunk")) {
-        scene = compressed(cursor, header, context, *vertex);
-    } else {
-        const auto rest = restCount(*vertex);
-        const auto targets = ordinaryTargets(*vertex, rest);
-        scene = context.createScene(
-            vertex->count, shDegreeForRest(rest), header.ascii ? "ASCII PLY" : "Binary PLY");
-        for (const auto& element : header.elements) {
-            if (element.properties.empty()) {
-                continue;
-            }
-            for (std::size_t i = 0; i < element.count; ++i) {
-                for (std::size_t j = 0; j < element.properties.size(); ++j) {
-                    const auto value = cursor.property(element.properties[j]);
-                    if (&element == vertex) {
-                        storeOrdinary(scene, i, targets[j], static_cast<float>(value));
-                    }
-                }
-            }
-        }
+    return readPayload(cursor, header, context);
+}
+
+std::optional<StaticScene> readPly(IAssetStream& stream, BytePool& pool, DecodeContext& context) {
+    const auto blockSize = std::min({stream.size(), context.limits.inputBytes, IAssetStream::blockBytes});
+    if (blockSize < 4) {
+        return {};
     }
-    cursor.finish();
-    scene.antialiased = header.antialiased;
-    return scene;
+    auto buffer = pool.acquire(blockSize);
+    stream.read(buffer.bytes());
+    if (std::memcmp(buffer.bytes().data(), "ply", 3) != 0) {
+        return {};
+    }
+    WorkingReservation headerMemory(context, std::min(headerByteLimit, blockSize) * headerWorkingFactor);
+    const auto header = readHeader(buffer.bytes(), context.limits);
+    if (header.ascii) {
+        return {};
+    }
+    Cursor cursor(stream, buffer.bytes(), header);
+    return readPayload(cursor, header, context);
 }
 }

@@ -14,6 +14,8 @@
 #include <QScreen>
 #include <QThread>
 #include <QSettings>
+#include <QTimer>
+#include <QDebug>
 #include <algorithm>
 #include <iostream>
 #include <limits>
@@ -33,6 +35,8 @@ constexpr int screenMarginHeight = 100;
 
 struct Options {
     bool validation = false;
+    bool automaticGpuPreview = false;
+    std::size_t requestedGpuPreviewBytes = 0;
     orbelio::ModelLimits limits{};
     orbelio::RenderSettings renderSettings;
     QString modelPath = QStringLiteral(":/samples/guitar/guitar.compressed.ply");
@@ -73,34 +77,43 @@ std::size_t budgetOption(const QCommandLineParser& parser, const char* name, std
     return static_cast<std::size_t>(value) * orbelio::ModelLimits::mebibyte;
 }
 
-std::size_t availableMemoryBytes() {
+std::optional<orbelio::HostMemorySample> hostMemory() {
 #ifdef Q_OS_WIN
     MEMORYSTATUSEX status{};
     status.dwLength = sizeof(status);
-    if (!GlobalMemoryStatusEx(&status)) {
-        throw std::runtime_error("Could not query available Windows memory");
-    }
-    return static_cast<std::size_t>(std::min<unsigned long long>(
-        {status.ullAvailPhys, status.ullAvailPageFile, std::numeric_limits<std::size_t>::max()}));
-#elif defined(_SC_AVPHYS_PAGES)
-    const auto pages = sysconf(_SC_AVPHYS_PAGES);
-    const auto pageSize = sysconf(_SC_PAGESIZE);
-    if (pages > 0 && pageSize > 0) {
+    if (GlobalMemoryStatusEx(&status) && status.ullTotalPhys) {
         const auto maximum = std::numeric_limits<std::size_t>::max();
-        return std::min(std::size_t(pages), maximum / std::size_t(pageSize)) * std::size_t(pageSize);
+        return orbelio::HostMemorySample{
+            std::size_t(std::min<unsigned long long>(status.ullTotalPhys, maximum)),
+            std::size_t(std::min<unsigned long long>(status.ullAvailPhys, maximum)),
+            std::size_t(std::min<unsigned long long>(status.ullAvailPageFile, maximum))};
+    }
+#elif defined(_SC_AVPHYS_PAGES) && defined(_SC_PHYS_PAGES)
+    const auto pages = sysconf(_SC_AVPHYS_PAGES);
+    const auto total = sysconf(_SC_PHYS_PAGES);
+    const auto pageSize = sysconf(_SC_PAGESIZE);
+    if (pages >= 0 && total > 0 && pageSize > 0) {
+        const auto maximum = std::numeric_limits<std::size_t>::max();
+        const auto page = std::size_t(pageSize);
+        return orbelio::HostMemorySample{std::min(std::size_t(total), maximum / page) * page,
+                                         std::min(std::size_t(pages), maximum / page) * page};
     }
 #endif
-    return std::numeric_limits<std::size_t>::max();
+    return {};
+}
+
+std::size_t availableMemoryBytes() {
+    const auto memory = hostMemory();
+    return memory ? orbelio::cpuApplicationBytes(*memory) : std::numeric_limits<std::size_t>::max();
 }
 
 orbelio::ModelLimits modelLimits(const QCommandLineParser& parser) {
-    orbelio::ModelLimits limits{};
-    const auto automatic = std::numeric_limits<std::size_t>::max();
-    limits.inputBytes = budgetOption(parser, "input-budget-mib", automatic);
-    limits.decodedBytes = budgetOption(parser, "decode-budget-mib", automatic);
-    limits.residentBytes = budgetOption(parser, "cpu-budget-mib", automatic);
+    auto limits = orbelio::automaticCpuLimits(hostMemory());
+    limits.inputBytes = budgetOption(parser, "input-budget-mib", limits.inputBytes);
+    limits.residentBytes = budgetOption(parser, "cpu-budget-mib", limits.residentBytes);
+    limits.decodedBytes = budgetOption(parser, "decode-budget-mib", limits.residentBytes);
     limits.gpuBytes = budgetOption(parser, "gpu-budget-mib", 0);
-    const auto cacheHeadroom = std::min(availableMemoryBytes(), limits.residentBytes) / 2;
+    const auto cacheHeadroom = std::min(limits.sequenceCacheBytes, limits.residentBytes / 2);
     limits.sequenceCacheBytes = budgetOption(parser, "sequence-cache-mib", cacheHeadroom);
     return limits;
 }
@@ -118,6 +131,9 @@ Options parseOptions(QGuiApplication& app) {
         {"decode-budget-mib", "Decode/workspace limit in MiB (default: available system memory).", "MiB"});
     parser.addOption({"cpu-budget-mib", "CPU scene limit in MiB (default: available system memory).", "MiB"});
     parser.addOption({"gpu-budget-mib", "GPU allocation limit in MiB (default: driver budget).", "MiB"});
+    parser.addOption({"gpu-preview", "Adjust dynamic preview residency to system and GPU memory pressure."});
+    parser.addOption({"gpu-preview-mib", "GPU model residency limit for dynamic preview in MiB.", "MiB"});
+    parser.addOption({"sequence-preview", "Advance PLY sequences after the first visible batch."});
     parser.addOption(
         {"sequence-cache-mib", "Sequence cache limit in MiB (default: based on available memory).", "MiB"});
     parser.addOption(
@@ -128,6 +144,12 @@ Options parseOptions(QGuiApplication& app) {
     options.validation = parser.isSet("validation");
     options.limits = modelLimits(parser);
     options.renderSettings = renderSettings(parser);
+    options.renderSettings.gpuPreviewBytes = budgetOption(parser, "gpu-preview-mib", 0);
+    options.requestedGpuPreviewBytes = options.renderSettings.gpuPreviewBytes;
+    options.automaticGpuPreview = parser.isSet("gpu-preview") && !options.renderSettings.gpuPreviewBytes;
+    options.renderSettings.sequencePreview = parser.isSet("sequence-preview");
+    options.limits.gpuPreviewBytes = options.renderSettings.gpuPreviewBytes;
+    options.limits.plySequencePreview = options.renderSettings.sequencePreview;
     if (parser.isSet("model")) {
         options.modelPath = parser.value("model");
     }
@@ -145,11 +167,10 @@ void configureApplication(QGuiApplication& app) {
         "Orbelio.Native", 1, 0, "ViewportBridge", "Created by the application.");
 }
 
-void attachWindow(QQuickView& view, orbelio::AppModel& model, orbelio::VulkanHost& host) {
+void attachWindow(QQuickView& view, orbelio::VulkanHost& host) {
     view.setTitle("Orbelio");
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     host.attach(view);
-    model.setGpuName(host.deviceName());
 }
 
 void connectViewport(orbelio::AppModel& model, orbelio::ViewportBridge& bridge) {
@@ -194,14 +215,91 @@ void releaseWindow(QQuickView& view) {
     view.releaseResources();
 }
 
-int runViewer(QGuiApplication& app, const Options& options) {
+void recordMemoryCeilings(orbelio::AppModel& model,
+                          std::optional<orbelio::HostMemorySample> ram,
+                          orbelio::GpuMemorySample gpu,
+                          const Options& options,
+                          std::size_t preview) {
+    orbelio::MemoryCeilings cpu{};
+    cpu.application = options.limits.residentBytes + options.limits.inputBytes;
+    if (ram) {
+        cpu.usable = orbelio::hostWorkingHeadroom(*ram);
+        cpu.application = std::min(*cpu.application, orbelio::cpuApplicationBytes(*ram));
+    }
+    orbelio::MemoryCeilings graphics{orbelio::gpuUsableBytes(gpu, ram), {}};
+    if (preview) {
+        graphics.application = preview == 1 ? 0 : preview;
+    }
+    model.setMemoryCeilings(cpu, graphics);
+}
+
+std::size_t effectiveGpuPreview(const Options& options,
+                                orbelio::GpuMemorySample gpu,
+                                std::optional<orbelio::HostMemorySample> ram) {
+    if (!options.automaticGpuPreview && !options.requestedGpuPreviewBytes) {
+        return 0;
+    }
+    // Zero switches preview off. A one-byte ceiling keeps it on while no model can be admitted.
+    return std::max(1uz,
+                    orbelio::automaticGpuPreviewBytes(
+                        gpu, ram, options.limits.gpuBytes, options.requestedGpuPreviewBytes));
+}
+
+void watchResources(orbelio::AppModel& model, const orbelio::VulkanHost& host, const Options& options) {
+    constexpr auto intervalMs = 2000;
+    auto* timer = new QTimer(&model);
+    orbelio::AdaptivePreviewBudget budget;
+    budget.observe(options.limits.gpuPreviewBytes);
+    QObject::connect(
+        timer,
+        &QTimer::timeout,
+        &model,
+        [&model, &host, options, budget, lastPreview = options.limits.gpuPreviewBytes]() mutable {
+            const auto ram = hostMemory();
+            if (ram) {
+                const auto cacheHeadroom = orbelio::hostAllocationHeadroom(*ram) / 4;
+                if (cacheHeadroom < options.limits.sequenceCacheBytes / 4 * 3) {
+                    model.trimMemory(cacheHeadroom);
+                }
+            }
+            const auto gpu = host.memorySample();
+            const auto effective = budget.observe(effectiveGpuPreview(options, gpu, ram));
+            if (effective != lastPreview) {
+                qInfo("GPU preview budget %zu bytes (%s)",
+                      effective,
+                      effective < lastPreview ? "pressure" : "recovery");
+                lastPreview = effective;
+                model.setGpuPreviewBytes(effective);
+            }
+            recordMemoryCeilings(model, ram, gpu, options, effective);
+        });
+    timer->start(intervalMs);
+}
+
+int runViewer(QGuiApplication& app, Options options) {
     // Declaration order guarantees: Window -> Model/IO -> Device -> Instance.
     orbelio::VulkanHost host(options.validation);
+    auto preparedView = std::make_unique<QQuickView>();
+    attachWindow(*preparedView, host);
+    const auto ram = hostMemory();
+    const auto gpu = host.memorySample();
+    options.limits.gpuPreviewBytes = effectiveGpuPreview(options, gpu, ram);
+    options.renderSettings.gpuPreviewBytes = options.limits.gpuPreviewBytes;
+    const auto workers = orbelio::ioConcurrency(QThread::idealThreadCount(), options.limits.inputBytes, ram);
+    qInfo("Resource limits CPU=%zu input=%zu decode=%zu cache=%zu GPU-preview=%zu (%s, %s), IO workers=%d",
+          options.limits.residentBytes,
+          options.limits.inputBytes,
+          options.limits.decodedBytes,
+          options.limits.sequenceCacheBytes,
+          options.limits.gpuPreviewBytes,
+          gpu.sharesHostMemory ? "shared GPU memory" : "separate GPU memory",
+          gpu.localAvailable ? "driver budget" : "heap fallback",
+          workers);
     orbelio::BytePool cpuPool{
         options.limits.inputBytes, orbelio::IAssetStream::blockBytes, availableMemoryBytes};
     orbelio::QtAssetReader reader;
     orbelio::QtGuiExecutor completions;
-    orbelio::QtIoExecutor ioExecutor(16, options.limits.inputBytes);
+    orbelio::QtIoExecutor ioExecutor(16, options.limits.inputBytes, workers);
     orbelio::SceneLoader loader(ioExecutor,
                                 completions,
                                 reader,
@@ -212,6 +310,8 @@ int runViewer(QGuiApplication& app, const Options& options) {
     orbelio::ViewportState viewport;
     viewport.setRenderSettings(options.renderSettings);
     orbelio::AppModel model(loader, viewport, cpuPool);
+    model.setGpuName(host.deviceName());
+    recordMemoryCeilings(model, ram, gpu, options, options.limits.gpuPreviewBytes);
     QObject::connect(&model, &orbelio::AppModel::renderSettingsChanged, &model, [&viewport] {
         QSettings stored("Orbelio", "Viewer");
         stored.setValue("render/maxGaussians", viewport.renderSettings().maxGaussians);
@@ -220,8 +320,7 @@ int runViewer(QGuiApplication& app, const Options& options) {
     // The bridge must outlive the window's render-thread shutdown.
     std::unique_ptr<orbelio::ViewportBridge> bridge;
     std::unique_ptr<orbelio::CameraTools> cameraTools;
-    QQuickView view;
-    attachWindow(view, model, host);
+    auto view = std::move(preparedView);
     bridge = std::make_unique<orbelio::ViewportBridge>(
         viewport,
         std::make_shared<orbelio::VulkanRendererFactory>(
@@ -232,9 +331,10 @@ int runViewer(QGuiApplication& app, const Options& options) {
     QObject::connect(
         &model, &orbelio::AppModel::sceneChanged, cameraTools.get(), &orbelio::CameraTools::sceneChanged);
     connectViewport(model, *bridge);
-    showWindow(view, model, *bridge, options.modelPath, *cameraTools);
+    showWindow(*view, model, *bridge, options.modelPath, *cameraTools);
+    watchResources(model, host, options);
     const int result = app.exec();
-    releaseWindow(view);
+    releaseWindow(*view);
     return result;
 }
 }

@@ -106,8 +106,7 @@ void latestRequestWinsWithBoundedQueues() {
     require(fixture.model->loadState() == "Ready" && fixture.model->modelPath() == bikerPath &&
                 fixture.model->gaussianCount() == bikerCount,
             "Latest model was not displayed");
-    require(fixture.reader.paths == QStringList{guitarPath, bikerPath},
-            "Superseded paths were still decoded");
+    require(fixture.reader.paths == QStringList{bikerPath}, "Superseded paths reached the reader");
     require(fixture.worker.maximumPending == 1 && fixture.completions.maximumPending == 1,
             "Request or result queue was not bounded");
 }
@@ -145,6 +144,8 @@ void unloadInvalidatesReadAndQueuedResult() {
                 "An obsolete completion repopulated an unloaded model");
         require(fixture.model->ioStatus() == "No model loaded", "Unloaded IO status remained busy");
         require(fixture.pool.stats().activeBytes == 0, "Unload retained a read lease");
+        require(fixture.reader.paths.size() == (resultAlreadyQueued ? 1 : 0),
+                "Unloading before IO started still read the file");
         fixture.loadReady(bikerPath);
     }
 }
@@ -209,7 +210,7 @@ void checkpointRequiresConversionBeforeReading() {
                 fixture.model->ioStatus().contains(".fdu4d"),
             "Viewer did not explain how to open the checkpoint");
     fixture.completeRead();
-    require(fixture.worker.tasks.empty() && fixture.reader.paths == QStringList{guitarPath, bikerPath} &&
+    require(fixture.worker.tasks.empty() && fixture.reader.paths == QStringList{guitarPath} &&
                 fixture.model->loadState() == "Error" && fixture.model->modelPath() == guitarPath,
             "Checkpoint was read or an obsolete result replaced the displayed scene");
     fixture.loadReady(bikerPath);

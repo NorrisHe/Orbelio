@@ -23,6 +23,12 @@ AppModel::AppModel(SceneLoader& sceneLoader, ViewportState& viewport, BytePool& 
     connect(this, &AppModel::changed, this, &AppModel::inspectorChanged);
 }
 
+AppModel::~AppModel() {
+    if (modelRead_) {
+        modelRead_->request_stop();
+    }
+}
+
 QString AppModel::modelName() const {
     return modelPath_.isEmpty() ? QStringLiteral("No model") : QFileInfo(modelPath_).fileName();
 }
@@ -34,15 +40,16 @@ QVariantMap AppModel::inspector() const {
         return {};
     }
     const auto path = previousScene_ ? previousScene_->path : modelPath_;
-    QVariantMap result{{"name", QFileInfo(path).fileName()},
-                       {"path", path},
-                       {"format", QString::fromStdString(spatial->format)},
-                       {"gaussians", qulonglong(spatial->count())},
-                       {"shDegree", spatial->shDegree},
-                       {"representation", content.fdu4d ? "FDU 4DGS" : "Static 3DGS"},
-                       {"hasStableIds", false},
-                       {"boundsUnavailableReason",
-                        content.fdu4d ? "Dynamic bounds have not been measured" : "No decoded bounds"}};
+    QVariantMap result{
+        {"name", QFileInfo(path).fileName()},
+        {"path", path},
+        {"format", QString::fromStdString(spatial->format)},
+        {"gaussians", qulonglong(content.fdu4d ? content.fdu4d->sourceCount() : spatial->sourceCount())},
+        {"shDegree", spatial->shDegree},
+        {"representation", content.fdu4d ? "FDU 4DGS" : "Static 3DGS"},
+        {"hasStableIds", false},
+        {"boundsUnavailableReason",
+         content.fdu4d ? "Dynamic bounds have not been measured" : "No decoded bounds"}};
     if (!content.fdu4d && spatial->centerBounds) {
         const auto& bounds = *spatial->centerBounds;
         result["boundsMinimum"] = QVariantList{bounds.minimum[0], bounds.minimum[1], bounds.minimum[2]};
@@ -155,6 +162,38 @@ void AppModel::setUploadGaussiansPerFrame(int value) {
     setRenderSettings(settings);
 }
 
+void AppModel::setGpuPreviewBytes(std::size_t bytes) {
+    auto settings = viewport_.renderSettings();
+    settings.gpuPreviewBytes = bytes;
+    sceneLoader_.setGpuPreviewBytes(bytes);
+    setRenderSettings(settings);
+    sequencePlayer_.previewBudgetChanged();
+}
+
+void AppModel::trimMemory(std::size_t cacheBytes) {
+    cpuPool_.trim();
+    sequencePlayer_.trimCache(cacheBytes);
+    refreshCpuResourceRows();
+}
+
+void AppModel::setMemoryCeilings(MemoryCeilings cpu, MemoryCeilings gpu) {
+    cpuCeilings_ = cpu;
+    gpuCeilings_ = gpu;
+    refreshCpuResourceRows();
+}
+
+void AppModel::refreshCpuResourceRows() {
+    if (const auto entry = performance_.find("resourceRows"); entry != performance_.end()) {
+        auto rows = entry.value().toMap();
+        addMemoryCeilingRows(rows);
+        addCpuMemoryRows(rows);
+        if (rows != entry.value().toMap()) {
+            entry.value() = rows;
+            Q_EMIT changed();
+        }
+    }
+}
+
 QString AppModel::loadState() const {
     switch (loadState_) {
     case LoadState::Empty:
@@ -216,6 +255,9 @@ void AppModel::loadModel(const QString& path) {
         return;
     }
     sequencePlayer_.setPlaying(false);
+    if (modelRead_) {
+        modelRead_->request_stop();
+    }
     if (QFileInfo(path).suffix().compare(QLatin1String("pth"), Qt::CaseInsensitive) == 0) {
         ++requestGeneration_;
         failModelLoad("PyTorch .pth checkpoints require conversion before viewing. "
@@ -225,34 +267,36 @@ void AppModel::loadModel(const QString& path) {
     pendingRequest_ = LoadRequest{++requestGeneration_, path};
     uploadPendingVersion_.reset();
     loadState_ = LoadState::Loading;
-    ioStatus_ = readPending_ ? "Waiting to load " + QFileInfo(path).fileName() + "..."
-                             : "Loading " + QFileInfo(path).fileName() + "...";
+    ioStatus_ = modelRead_ ? "Waiting to load " + QFileInfo(path).fileName() + "..."
+                           : "Loading " + QFileInfo(path).fileName() + "...";
     dispatchPendingRequest();
     Q_EMIT changed();
 }
 
 void AppModel::dispatchPendingRequest() {
-    if (readPending_ || !pendingRequest_) {
+    if (modelRead_ || !pendingRequest_) {
         return;
     }
     const auto request = std::move(*pendingRequest_);
     pendingRequest_.reset();
     const QPointer<AppModel> receiver(this);
-    readPending_ = true;
-    const bool accepted =
-        sceneLoader_.load(request.path.toUtf8().toStdString(), [receiver, request](SceneLoadResult result) {
+    modelRead_.emplace();
+    const bool accepted = sceneLoader_.load(
+        request.path.toUtf8().toStdString(),
+        [receiver, request](SceneLoadResult result) {
             if (receiver) {
                 receiver->finishModelRead(request, std::move(result));
             }
-        });
+        },
+        modelRead_->get_token());
     if (!accepted) {
-        readPending_ = false;
+        modelRead_.reset();
         failModelLoad("IO queue is busy or stopped; try opening the file again");
     }
 }
 
 void AppModel::finishModelRead(const LoadRequest& request, SceneLoadResult result) {
-    readPending_ = false;
+    modelRead_.reset();
     if (request.id == requestGeneration_) {
         completeModelLoad(request.path, std::move(result));
     }
@@ -269,6 +313,9 @@ void AppModel::finishModelRead(const LoadRequest& request, SceneLoadResult resul
 void AppModel::openFiles(const QList<QUrl>& urls) {
     if (urls.size() != 1 || !urls.front().isLocalFile()) {
         ++requestGeneration_;
+        if (modelRead_) {
+            modelRead_->request_stop();
+        }
         failModelLoad("Open one local Gaussian model at a time");
         return;
     }
@@ -279,13 +326,16 @@ void AppModel::unloadModel() {
     sequencePlayer_.clear();
     pendingSequence_.reset();
     ++requestGeneration_;
+    if (modelRead_) {
+        modelRead_->request_stop();
+    }
     pendingRequest_.reset();
     uploadPendingVersion_.reset();
     previousScene_.reset();
     viewport_.setScene({});
     modelPath_.clear();
     loadState_ = LoadState::Empty;
-    ioStatus_ = readPending_ ? "Unloaded; finishing an obsolete IO request" : "No model loaded";
+    ioStatus_ = modelRead_ ? "Unloaded; cancelling the pending read" : "No model loaded";
     resetMeasurements();
     performance_.clear();
     lastUiRefresh_ = {};
@@ -294,15 +344,24 @@ void AppModel::unloadModel() {
 }
 
 bool AppModel::finishSceneUpload(const FrameStats& frame) {
+    const bool plyPreview = pendingSequence_ && viewport_.renderSettings().sequencePreview;
+    const bool visiblePreview = (frame.limitedGpuPreview || plyPreview) && frame.submittedGaussians;
     if (!uploadPendingVersion_ || *uploadPendingVersion_ != frame.sceneVersion || !frame.gaussianCount ||
-        frame.refining) {
+        (frame.refining && !visiblePreview)) {
         return false;
     }
     uploadPendingVersion_.reset();
     previousScene_.reset();
     loadState_ = LoadState::Ready;
     resetAttributeRanges();
-    ioStatus_ = QString("Loaded %1 Gaussians").arg(frame.gaussianCount);
+    if (frame.reducedPlyPreview) {
+        ioStatus_ =
+            QString("PLY preview · %1 of %2 Gaussians").arg(frame.budgetedGaussians).arg(frame.gaussianCount);
+    } else if (frame.limitedGpuPreview) {
+        ioStatus_ = QString("GPU preview · %1 source Gaussians").arg(frame.gaussianCount);
+    } else {
+        ioStatus_ = QString("Loaded %1 Gaussians").arg(frame.gaussianCount);
+    }
     if (viewport_.content().fdu4d) {
         sequencePlayer_.activateFdu4d(viewport_.content().fdu4d);
     } else {
@@ -325,6 +384,7 @@ void AppModel::addFrameSamples(const FrameStats& stats) {
         entry->second.add(value);
     };
     add("completedIntervalMs", stats.frameIntervalMs);
+    add("presentationIntervalMs", stats.presentationIntervalMs);
     add("completeFrameMs", stats.completeFrameMs);
     add("engineBlockingMs", stats.cpuSubmitMs);
     add("qtCompletionWaitMs", stats.gpuWaitMs);
@@ -352,10 +412,19 @@ QVariantMap AppModel::timingRows() const {
 }
 
 QVariantMap AppModel::resourceRows(const BackendStats& backend) const {
-    const auto cpu = cpuPool_.stats();
     QVariantMap rows;
     auto row = [&](QString name, QString value) { rows[name] = std::move(value); };
+    addMemoryCeilingRows(rows);
+    addCpuMemoryRows(rows);
     row("Model buffers", mebibytes(backend.modelBytes));
+    row("GPU model required", mebibytes(backend.modelRequiredBytes + backend.modelRequiredStagingBytes));
+    if (backend.gpuPreviewBudgetBytes) {
+        row("GPU preview resident / limit",
+            mebibytes(backend.modelResidentBytes) + " / " + mebibytes(backend.gpuPreviewBudgetBytes));
+        row("GPU preview pages / evictions",
+            QString::number(backend.modelResidentPages) + " / " +
+                QString::number(backend.modelPageEvictions));
+    }
     row("Preprocess buffers", mebibytes(backend.preprocessingBytes));
     row("Sort scratch", mebibytes(backend.sortingBytes));
     row("Pixel buffers + target", mebibytes(backend.pixelBytes + backend.imageReservedBytes));
@@ -365,17 +434,36 @@ QVariantMap AppModel::resourceRows(const BackendStats& backend) const {
     row("VMA used / reserved",
         mebibytes(backend.allocatorUsedBytes) + " / " + mebibytes(backend.allocatorReservedBytes));
     row("VMA used peak", mebibytes(backend.allocatorPeakBytes));
-    row("CPU scenes + queued", mebibytes(sceneLoader_.residentBytes()));
     row("GPU allocation limit",
         backend.allocatorBudgetBytes ? mebibytes(backend.allocatorBudgetBytes) : QStringLiteral("Automatic"));
-    row("Input active / reserved", mebibytes(cpu.activeBytes) + " / " + mebibytes(cpu.reservedBytes));
-    row("Input peak / allocations", mebibytes(cpu.peakBytes) + " / " + QString::number(cpu.allocations));
     row("GS allocations / reuse",
         QString::number(backend.gsBufferAllocations) + " / " + QString::number(backend.gsBufferReuses));
     row("Image creates / growths",
         QString::number(backend.imageAllocations) + " / " +
             QString::number(backend.imageAllocations ? backend.imageAllocations - 1 : 0));
     return rows;
+}
+
+void AppModel::addCpuMemoryRows(QVariantMap& rows) const {
+    const auto cpu = cpuPool_.stats();
+    const auto resident = sceneLoader_.residentBytes();
+    const auto cacheOnly = std::min(resident, sequencePlayer_.discardableCacheBytes());
+    rows["CPU required"] = mebibytes(resident - cacheOnly + cpu.activeBytes);
+    rows["CPU allocated"] = mebibytes(resident + cpu.reservedBytes);
+    rows["CPU scenes + queued"] = mebibytes(resident);
+    rows["CPU scene peak"] = mebibytes(sceneLoader_.residentPeakBytes());
+    rows["Input active / reserved"] = mebibytes(cpu.activeBytes) + " / " + mebibytes(cpu.reservedBytes);
+    rows["Input peak / allocations"] = mebibytes(cpu.peakBytes) + " / " + QString::number(cpu.allocations);
+}
+
+void AppModel::addMemoryCeilingRows(QVariantMap& rows) const {
+    const auto formatted = [](std::optional<std::size_t> bytes) {
+        return bytes ? mebibytes(*bytes) : QStringLiteral("Unavailable");
+    };
+    rows["CPU usable maximum"] = formatted(cpuCeilings_.usable);
+    rows["CPU application maximum"] = formatted(cpuCeilings_.application);
+    rows["GPU usable maximum"] = formatted(gpuCeilings_.usable);
+    rows["GPU model application maximum"] = formatted(gpuCeilings_.application);
 }
 
 void AppModel::refreshPerformancePanel(const FrameReport& report) {
@@ -394,6 +482,7 @@ void AppModel::refreshPerformancePanel(const FrameReport& report) {
     performance_["submittedGaussians"] = QVariant::fromValue<qulonglong>(frame.submittedGaussians);
     performance_["budgetedGaussians"] = QVariant::fromValue<qulonglong>(frame.budgetedGaussians);
     performance_["refining"] = frame.refining;
+    performance_["reducedPlyPreview"] = frame.reducedPlyPreview;
 }
 
 void AppModel::acceptFrame(const FrameReport& report, const QString& error) {
@@ -452,7 +541,7 @@ void AppModel::acceptFrame(const FrameReport& report, const QString& error) {
     lastUiRefresh_ = now;
     refreshPerformancePanel(report);
     Q_EMIT changed();
-    if (frame.refining && generation == requestGeneration_) {
+    if (frame.refining && generation == requestGeneration_ && !sequencePlayer_.awaitingNewPreviewFrame()) {
         Q_EMIT frameRequested();
     }
 }

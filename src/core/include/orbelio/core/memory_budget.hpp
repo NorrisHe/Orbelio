@@ -13,6 +13,7 @@ public:
 private:
     struct State {
         std::atomic_size_t used{0};
+        std::atomic_size_t peak{0};
         std::size_t limit = 0;
         AvailableBytes available = nullptr;
 
@@ -84,10 +85,25 @@ public:
                 throw std::runtime_error("CPU model/result memory budget exceeded");
             }
         } while (!state_->used.compare_exchange_weak(used, used + bytes));
+        const auto reserved = used + bytes;
+        auto peak = state_->peak.load();
+        while (peak < reserved && !state_->peak.compare_exchange_weak(peak, reserved)) {
+        }
         return Reservation(state_, bytes);
     }
 
     std::size_t usedBytes() const { return state_->used.load(); }
+
+    std::size_t peakBytes() const { return state_->peak.load(); }
+
+    std::size_t availableBytes() const {
+        const auto available = state_->limit - usedBytes();
+        if (state_->available) {
+            const auto system = state_->available();
+            return system < available ? system : available;
+        }
+        return available;
+    }
 
 private:
     std::shared_ptr<State> state_;
@@ -101,5 +117,7 @@ struct ModelLimits {
     std::size_t gpuBytes = 1024 * mebibyte;
     std::size_t maxGaussians = 8'000'000;
     std::size_t sequenceCacheBytes = 256 * mebibyte;
+    std::size_t gpuPreviewBytes = 0;
+    bool plySequencePreview = false;
 };
 }

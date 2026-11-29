@@ -109,19 +109,20 @@ void collectDiagnostics(vec2 mean, vec2 radius, Footprint shape, float opacity, 
 }
 
 void main() {
-    uint index = gl_GlobalInvocationID.x;
-    if (index >= p.controls.x) return;
+    uint localIndex = gl_GlobalInvocationID.x;
+    if (localIndex >= p.controls.x) return;
+    uint index = outputIndex(localIndex);
     indices[index] = index;
     keys[index] = 0xffffffffu;
     p.projected.values[index].color = vec4(0, 0, 0, -1);
     bool temporal = (p.controls.w & 4u) != 0;
-    vec4 position = p.positions.values[index*(temporal ? 2 : 1)];
+    vec4 position = p.positions.values[localIndex*(temporal ? 2 : 1)];
     float sourceOpacity = 1.0/(1.0+exp(-position.w));
     if (temporal) {
-        vec4 motion = p.positions.values[index*2+1];
+        vec4 motion = p.positions.values[localIndex*2+1];
         // Split time preserves small seeks near a large absolute timestamp.
         float dt = (p.forward.w-motion.w) + p.eye.w;
-        float variance = p.orientations.values[index*2+1].w;
+        float variance = p.orientations.values[localIndex*2+1].w;
         float weight = exp(-0.5*dt*dt/variance);
         if (weight <= 0.05) return;
         position.xyz += motion.xyz*dt;
@@ -132,12 +133,12 @@ void main() {
     // Finite source coordinates can overflow during the view transform and produce NaN.
     if (!(point.z > camera.clipping.x && point.z < camera.clipping.y)) return;
     vec2 mean = camera.intrinsics.xy*(point.xy/(camera.clipping.z != 0 ? 1.0 : point.z)) + camera.intrinsics.zw;
-    vec3 scales = p.orientations.values[index*2+1].xyz;
+    vec3 scales = p.orientations.values[localIndex*2+1].xyz;
 #ifdef NORMAL_OUTPUT
-    mat3 rotation = orientation(p.orientations.values[index*2]);
+    mat3 rotation = orientation(p.orientations.values[localIndex*2]);
     Footprint shape = footprint(rotation,scales,point);
 #else
-    Footprint shape = footprint(orientation(p.orientations.values[index*2]), scales, point);
+    Footprint shape = footprint(orientation(p.orientations.values[localIndex*2]), scales, point);
 #endif
     float opacity = sourceOpacity;
     if ((p.controls.w & 1u) != 0)
@@ -148,13 +149,14 @@ void main() {
     vec2 radius = sqrt(2*power)*shape.sigma;
     if (any(lessThan(mean+radius, vec2(0))) || any(greaterThan(mean-radius, p.viewport.xy))) return;
     vec3 rgb;
-    if (p.controls.z == 0) {
+    uint attributeView = p.controls.z & 3u;
+    if (attributeView == 0) {
         rgb=vec3(0);
-        if ((p.controls.w&16u)==0) rgb=color(index,camera.clipping.z!=0 ? p.forward.xyz : relative);
+        if ((p.controls.w&16u)==0) rgb=color(localIndex,camera.clipping.z!=0 ? p.forward.xyz : relative);
     }
     else {
-        float value = p.controls.z == 1 ? point.z : p.controls.z == 2 ? sourceOpacity : max(scales.x,max(scales.y,scales.z));
-        float gray = p.controls.z == 2 ? value : (value-p.right.w)/(p.down.w-p.right.w);
+        float value = attributeView == 1 ? point.z : attributeView == 2 ? sourceOpacity : max(scales.x,max(scales.y,scales.z));
+        float gray = attributeView == 2 ? value : (value-p.right.w)/(p.down.w-p.right.w);
         rgb = vec3(clamp(gray,0,1));
     }
     p.projected.values[index].rectangle = vec4(mean, radius);

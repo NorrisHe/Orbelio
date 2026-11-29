@@ -44,6 +44,13 @@ struct BackendStats {
     std::size_t gsReservedBytes = 0;
 
     std::size_t modelBytes = 0;
+    std::size_t modelResidentBytes = 0;
+    std::size_t modelRequiredBytes = 0;
+    std::size_t modelRequiredStagingBytes = 0;
+    std::size_t modelStagingBytes = 0;
+    std::size_t modelResidentPages = 0;
+    std::uint64_t modelPageEvictions = 0;
+    std::size_t gpuPreviewBudgetBytes = 0;
     std::size_t preprocessingBytes = 0;
     std::size_t sortingBytes = 0;
     std::size_t pixelBytes = 0;

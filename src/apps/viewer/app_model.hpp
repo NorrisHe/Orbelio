@@ -1,4 +1,5 @@
 #pragma once
+#include <orbelio/core/resource_budget.hpp>
 
 #include "sequence_player.hpp"
 
@@ -36,10 +37,16 @@ class AppModel final : public QObject {
                    NOTIFY renderSettingsChanged)
 public:
     AppModel(SceneLoader& sceneLoader, ViewportState& viewport, BytePool& cpuPool);
+    ~AppModel() override;
 
     QString gpuName() const { return gpuName_; }
 
     void setGpuName(QString name) { gpuName_ = std::move(name); } // before QML creation
+
+    void setGpuPreviewBytes(std::size_t bytes);
+    void trimMemory(std::size_t cacheBytes);
+
+    void setMemoryCeilings(MemoryCeilings cpu, MemoryCeilings gpu);
 
     QString ioStatus() const { return ioStatus_; }
 
@@ -118,6 +125,9 @@ private:
     void refreshPerformancePanel(const FrameReport& report);
     QVariantMap timingRows() const;
     QVariantMap resourceRows(const BackendStats& backend) const;
+    void addMemoryCeilingRows(QVariantMap& rows) const;
+    void addCpuMemoryRows(QVariantMap& rows) const;
+    void refreshCpuResourceRows();
 
     std::map<std::string, RollingMetric, std::less<>> metrics_;
     std::chrono::steady_clock::time_point lastUiRefresh_{};
@@ -127,7 +137,9 @@ private:
     QString modelPath_;
     LoadState loadState_ = LoadState::Empty;
     std::uint64_t requestGeneration_ = 0;
-    bool readPending_ = false;
+    MemoryCeilings cpuCeilings_;
+    MemoryCeilings gpuCeilings_;
+    std::optional<std::stop_source> modelRead_;
 
     struct DisplayedScene {
         ViewportState::ContentSnapshot content;

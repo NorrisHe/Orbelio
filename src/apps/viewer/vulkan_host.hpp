@@ -1,6 +1,7 @@
 #pragma once
 
 #include <device_context.hpp>
+#include <orbelio/core/resource_budget.hpp>
 #include <QVulkanInstance>
 #include <QString>
 #include <atomic>
@@ -20,6 +21,8 @@ public:
     DeviceContext context() const { return context_; }
 
     QString deviceName() const { return deviceName_; }
+
+    GpuMemorySample memorySample() const;
 
     bool validationEnabled() const { return validation_; }
 

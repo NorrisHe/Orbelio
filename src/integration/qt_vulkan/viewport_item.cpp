@@ -4,6 +4,7 @@
 #include <QSGSimpleTextureNode>
 #include <QThread>
 #include <QtQuick/qsgtexture_platform.h>
+#include <chrono>
 #include <cmath>
 #include <memory>
 
@@ -15,6 +16,12 @@ public:
         : window_(window), bridge_(&bridge), rendererFactory_(bridge.rendererFactory()) {
         setOwnsTexture(false);
         connect(window, &QQuickWindow::beforeRendering, this, [this] { prepare(); }, Qt::DirectConnection);
+        connect(
+            window,
+            &QQuickWindow::frameSwapped,
+            this,
+            [this] { observePresentation(); },
+            Qt::DirectConnection);
         connect(window, &QQuickWindow::afterFrameEnd, this, [this] { finish(); }, Qt::DirectConnection);
     }
 
@@ -51,6 +58,8 @@ private:
             return;
         }
         failed_ = false;
+        presentationInterval_.reset();
+        presentationQueued_ = false;
         window_->beginExternalCommands();
         try {
             QThread::currentThread()->setObjectName("Orbelio.Render");
@@ -77,6 +86,7 @@ private:
         failedVersion_ = state_.sceneVersion;
         failedSettings_ = state_.renderSettings;
         rendered_ = false;
+        previousPresentation_.reset();
         if (renderer_) {
             renderer_->waitIdle();
         }
@@ -132,11 +142,29 @@ private:
             return;
         }
         try {
-            publish(renderer_->finishFrame());
+            auto report = renderer_->finishFrame();
+            report.frame.presentationIntervalMs = presentationInterval_;
+            publish(std::move(report));
         } catch (const std::exception& error) {
             failFrame(error);
         }
         rendered_ = false;
+        if (!presentationQueued_) {
+            previousPresentation_.reset();
+        }
+    }
+
+    void observePresentation() {
+        if (!rendered_ || (!state_.scene && !state_.fdu4d)) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (previousPresentation_) {
+            presentationInterval_ =
+                std::chrono::duration<double, std::milli>(now - *previousPresentation_).count();
+        }
+        previousPresentation_ = now;
+        presentationQueued_ = true;
     }
 
     QQuickWindow* window_;
@@ -145,6 +173,9 @@ private:
     FrameState state_{};
     std::unique_ptr<IVulkanRenderer> renderer_;
     std::unique_ptr<QSGTexture> texture_;
+    std::optional<std::chrono::steady_clock::time_point> previousPresentation_;
+    std::optional<double> presentationInterval_;
+    bool presentationQueued_ = false;
     bool rendered_ = false;
     bool deviceLost_ = false;
     bool failed_ = false;

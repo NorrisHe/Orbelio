@@ -34,6 +34,7 @@ public:
     NativeRadixSort& operator=(const NativeRadixSort&) = delete;
 
     void reserve(std::uint32_t maximumCount);
+    void releaseStorage() noexcept;
     // keyBits may omit only high bits known to be zero in every active key.
     // VisibleDepths rejects sentinel 0xffffffff keys and writes NativeVisibilityControl; ties stay stable.
     void record(VkCommandBuffer command,
