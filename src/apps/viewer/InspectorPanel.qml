@@ -24,6 +24,34 @@ ColumnLayout {
     }
     Component.onCompleted: syncRange()
     Connections { target: appModel; function onRenderSettingsChanged() { panel.syncRange() } }
+    ColumnLayout {
+        visible: (editor.selectionMode ?? false) && (editor.gaussianSelection ?? null) !== null
+        Layout.fillWidth: true
+        RowLayout {
+            Layout.fillWidth: true
+            Text {
+                objectName: "gaussianSelectionCount"
+                text: "已选 " + (editor.gaussianSelection?.count ?? 0)
+                color: editor.ink
+                Layout.fillWidth: true
+            }
+            UiButton {
+                objectName: "clearGaussianSelectionButton"
+                text: "清空"
+                enabled: (editor.gaussianSelection?.count ?? 0) > 0 || (editor.gaussianSelection?.busy ?? false)
+                onClicked: editor.gaussianSelection.clear()
+            }
+        }
+        Text {
+            text: panel.info.format === "FDU 4DGS" ? "FDU 源高斯" : panel.info.frameIndex != null ? "当前帧" : "静态模型"
+            color: editor.muted
+        }
+        Text {
+            text: editor.gaussianSelection?.error || (editor.gaussianSelection?.busy ? "正在选择…" : "")
+            visible: text.length > 0
+            color: editor.muted
+        }
+    }
     Repeater {
         model: [["名称", panel.info.name], ["格式", panel.info.format], ["表示", panel.info.representation],
                 ["Gaussian", panel.info.gaussians], ["SH 阶数", panel.info.shDegree]]

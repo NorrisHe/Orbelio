@@ -89,6 +89,54 @@ struct Fixture {
     }
 };
 
+void selectionTracksPlyFrameAndKeepsFduIdentity() {
+    ManualExecutor worker;
+    ManualExecutor completions;
+    orbelio::ViewportState viewport;
+    orbelio::GaussianEditor editor(viewport, worker, completions);
+    const auto observe = [&] {
+        orbelio::FrameStats stats{};
+        stats.sceneVersion = viewport.sceneVersion();
+        stats.viewportWidth = 100;
+        stats.viewportHeight = 100;
+        editor.observeFrame(stats);
+    };
+    auto ply = std::make_shared<orbelio::StaticScene>();
+    ply->positions = {0, 0, 0};
+    ply->opacityLogits = {1};
+    viewport.setScene(ply);
+    viewport.setSequenceFrame(ply, 0);
+    observe();
+    editor.select({0, 0}, {1, 1}, 0, 0);
+    worker.runOne();
+    completions.runOne();
+    require(editor.count() == 1, "Current PLY frame was not selected");
+    editor.select({0, 0}, {1, 1}, 0, 0);
+    viewport.setSequenceFrame(ply, 1);
+    observe();
+    worker.runOne();
+    require(editor.count() == 0 && !editor.busy() && completions.tasks.empty(),
+            "A stale PLY query published results after changing frames");
+
+    editor.clear();
+    auto fdu = std::make_shared<orbelio::Fdu4dScene>();
+    fdu->spatial.positions = {0, 0, 0};
+    fdu->spatial.opacityLogits = {1};
+    fdu->times = {0};
+    fdu->variances = {1};
+    fdu->velocities = {.5f, 0, 0};
+    viewport.setFdu4d(fdu);
+    observe();
+    editor.select({0, 0}, {1, 1}, 0, 0);
+    worker.runOne();
+    completions.runOne();
+    const auto before = editor.markers();
+    viewport.setFduTime(.5);
+    observe();
+    require(editor.count() == 1 && !editor.markers().empty() && editor.markers() != before,
+            "FDU seek discarded the selected source identity or used its stale projected center");
+}
+
 void latestRequestWinsWithBoundedQueues() {
     Fixture fixture;
     fixture.model->loadModel(guitarPath);
@@ -379,6 +427,7 @@ int main(int argc, char** argv) {
         QTemporaryDir settings;
         require(settings.isValid(), "Could not create isolated camera settings directory");
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        selectionTracksPlyFrameAndKeepsFduIdentity();
         latestRequestWinsWithBoundedQueues();
         failurePreservesSceneAndRetryResetsCamera();
         openingViewsPersistAndStayWithTheirModels();

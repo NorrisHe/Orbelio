@@ -2,6 +2,7 @@
 #include <orbelio/core/resource_budget.hpp>
 
 #include "sequence_player.hpp"
+#include "gaussian_editor.hpp"
 
 #include <orbelio/core/scene_loader.hpp>
 #include <orbelio/core/viewport_state.hpp>
@@ -33,6 +34,7 @@ class AppModel final : public QObject {
     Q_PROPERTY(QString modelName READ modelName NOTIFY changed)
     Q_PROPERTY(bool hasSavedOpeningCamera READ hasSavedOpeningCamera NOTIFY changed)
     Q_PROPERTY(QObject* timeline READ timeline CONSTANT)
+    Q_PROPERTY(orbelio::GaussianEditor* gaussianEditor READ gaussianEditor CONSTANT)
     Q_PROPERTY(int maxGaussians READ maxGaussians WRITE setMaxGaussians NOTIFY renderSettingsChanged)
     Q_PROPERTY(int uploadGaussiansPerFrame READ uploadGaussiansPerFrame WRITE setUploadGaussiansPerFrame
                    NOTIFY renderSettingsChanged)
@@ -81,6 +83,10 @@ public:
     unsigned shDegree() const { return viewport_.shDegree(); }
 
     QObject* timeline() { return &sequencePlayer_; }
+
+    GaussianEditor* gaussianEditor() const { return gaussianEditor_.get(); }
+
+    void installGaussianEditor(IExecutor& worker, IExecutor& completions);
 
     int maxGaussians() const { return int(viewport_.renderSettings().maxGaussians); }
 
@@ -163,6 +169,7 @@ private:
     ViewportState& viewport_;
     BytePool& cpuPool_;
     SequencePlayer sequencePlayer_;
+    std::unique_ptr<GaussianEditor> gaussianEditor_;
     std::shared_ptr<const PlySequence> pendingSequence_;
     QVariantMap performance_;
     std::uint32_t viewportWidth_ = 0;

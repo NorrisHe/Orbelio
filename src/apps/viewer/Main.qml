@@ -23,6 +23,8 @@ Rectangle {
     readonly property color rule: "#33b2c4d5"
     property bool perfOpen: false
     property bool inspectorOpen: false
+    property bool selectionMode: false
+    readonly property var gaussianSelection: appModel.gaussianEditor ?? null
     property bool bookmarksOpen: false
     property string outputStatus: ""
     property bool outputPending: false
@@ -173,7 +175,11 @@ Rectangle {
             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
             if (event.isAutoRepeat) { event.accepted = true; return }
             if (event.key === Qt.Key_V) root.switchCameraMode(!viewportBridge.freeCamera)
-            else if (event.key === Qt.Key_Escape) { root.clearMovement(); focus = false }
+            else if (event.key === Qt.Key_Escape) {
+                root.clearMovement()
+                if (root.selectionMode && root.gaussianSelection) root.gaussianSelection.clear()
+                else focus = false
+            }
             else if (event.key === Qt.Key_F) root.fitCamera()
             else if (event.key === Qt.Key_R) root.resetCamera()
             else if (appModel.timeline.active && event.key === Qt.Key_Space) appModel.timeline.playing = !appModel.timeline.playing
@@ -214,6 +220,51 @@ Rectangle {
                 wheel.accepted = true
             }
         }
+        Repeater {
+            model: root.selectionMode && root.gaussianSelection ? root.gaussianSelection.markers : []
+            Rectangle {
+                required property var modelData
+                x: modelData.x * viewport.width - width / 2
+                y: modelData.y * viewport.height - height / 2
+                width: 6; height: 6; radius: 3
+                color: "#eabf69"; border.color: "#131c25"
+            }
+        }
+        MouseArea {
+            id: selectionInput
+            objectName: "gaussianSelectionInput"
+            anchors.fill: parent
+            enabled: root.selectionMode && root.gaussianSelection !== null && appModel.loadState === "Ready"
+            acceptedButtons: Qt.LeftButton
+            cursorShape: enabled ? Qt.CrossCursor : Qt.ArrowCursor
+            property point start
+            property point end
+            onPressed: mouse => {
+                viewport.forceActiveFocus()
+                root.clearMovement()
+                root.autoOrbit = false
+                appModel.timeline.playing = false
+                start = Qt.point(mouse.x, mouse.y)
+                end = start
+            }
+            onPositionChanged: mouse => { if (pressed) end = Qt.point(mouse.x, mouse.y) }
+            onReleased: mouse => {
+                end = Qt.point(mouse.x, mouse.y)
+                const first = Qt.point(start.x / width, start.y / height)
+                const last = Qt.point(end.x / width, end.y / height)
+                const change = mouse.modifiers & Qt.AltModifier ? 2 : mouse.modifiers & Qt.ShiftModifier ? 1 : 0
+                const click = Math.hypot(end.x - start.x, end.y - start.y) < 4
+                root.gaussianSelection.select(first, last, change, click ? 8 / Math.min(width, height) : 0)
+            }
+            Rectangle {
+                visible: selectionInput.pressed && width > 2 && height > 2
+                x: Math.min(selectionInput.start.x, selectionInput.end.x)
+                y: Math.min(selectionInput.start.y, selectionInput.end.y)
+                width: Math.abs(selectionInput.end.x - selectionInput.start.x)
+                height: Math.abs(selectionInput.end.y - selectionInput.start.y)
+                color: "#28eabf69"; border.color: "#eabf69"
+            }
+        }
     }
     Column {
         visible: !appModel.hasScene
@@ -238,6 +289,22 @@ Rectangle {
                 onClicked: modelFileDialog.open()
             }
             BusyIndicator { running: appModel.loading; visible: running; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
+            UiButton {
+                objectName: "gaussianSelectionModeButton"
+                text: root.selectionMode ? "选择" : "浏览"
+                selected: root.selectionMode
+                Layout.preferredWidth: 58
+                enabled: root.gaussianSelection !== null && appModel.loadState === "Ready"
+                onClicked: {
+                    root.selectionMode = !root.selectionMode
+                    root.clearMovement()
+                    if (root.selectionMode) {
+                        root.bookmarksOpen = false
+                        root.inspectorOpen = true
+                        root.perfOpen = true
+                    }
+                }
+            }
             Item { Layout.fillWidth: true }
             UiButton {
                 objectName: "exportButton"

@@ -31,6 +31,11 @@ AppModel::~AppModel() {
     }
 }
 
+void AppModel::installGaussianEditor(IExecutor& worker, IExecutor& completions) {
+    gaussianEditor_ = std::make_unique<GaussianEditor>(viewport_, worker, completions);
+    connect(this, &AppModel::sceneChanged, gaussianEditor_.get(), &GaussianEditor::clear);
+}
+
 QString AppModel::modelName() const {
     return modelPath_.isEmpty() ? QStringLiteral("No model") : QFileInfo(modelPath_).fileName();
 }
@@ -564,6 +569,9 @@ void AppModel::acceptFrame(const FrameReport& report, const QString& error) {
         return;
     }
     const bool sceneBecameReady = finishSceneUpload(frame);
+    if (gaussianEditor_) {
+        gaussianEditor_->observeFrame(frame);
+    }
     if (sequenceFrame == SequencePlayer::FrameAcceptance::Committed) {
         Q_EMIT inspectorChanged();
     }

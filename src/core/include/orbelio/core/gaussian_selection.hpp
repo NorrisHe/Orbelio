@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types.hpp"
+#include <span>
 #include <stop_token>
 
 namespace orbelio {
@@ -21,4 +22,13 @@ GaussianSelection selectGaussianCenters(const FrameState& frame,
                                         SelectionRectangle rectangle,
                                         std::size_t maxHits,
                                         std::stop_token stop = {});
+
+GaussianSelection pickGaussianCenter(const FrameState& frame,
+                                     std::array<float, 2> pixel,
+                                     float radius,
+                                     std::stop_token stop = {});
+
+std::vector<std::array<float, 2>> gaussianSelectionMarkers(const FrameState& frame,
+                                                           std::span<const std::size_t> sortedSourceIndices,
+                                                           std::size_t maxMarkers);
 }

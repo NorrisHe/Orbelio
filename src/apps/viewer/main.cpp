@@ -312,6 +312,7 @@ int runViewer(QGuiApplication& app, Options options) {
     orbelio::ViewportState viewport;
     viewport.setRenderSettings(options.renderSettings);
     orbelio::AppModel model(loader, viewport, cpuPool);
+    model.installGaussianEditor(ioExecutor, completions);
     model.setGpuName(host.deviceName());
     recordMemoryCeilings(model, ram, gpu, options, options.limits.gpuPreviewBytes);
     QObject::connect(&model, &orbelio::AppModel::renderSettingsChanged, &model, [&viewport] {

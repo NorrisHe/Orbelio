@@ -45,37 +45,119 @@ std::size_t sourceIndex(const FrameState& frame, const StaticScene& scene, std::
     }
     return sampledGaussian(index, scene.sourceCount(), scene.count());
 }
+
+const StaticScene* spatialScene(const FrameState& frame) {
+    return frame.fdu4d ? &frame.fdu4d->spatial : frame.scene.get();
+}
+
+bool inViewport(const std::array<double, 2>& point, const FrameState& frame) {
+    return point[0] >= 0 && point[0] < frame.width && point[1] >= 0 && point[1] < frame.height;
+}
+
+SelectionStatus visitProjectedCenters(const FrameState& frame,
+                                      SelectionRectangle rectangle,
+                                      std::stop_token stop,
+                                      auto&& hit) {
+    const auto* scene = spatialScene(frame);
+    if (!scene || !frame.width || !frame.height) {
+        return SelectionStatus::Complete;
+    }
+    const auto camera = cameraView(frame.camera, frame.width, frame.height);
+    const auto [left, right] = std::minmax(rectangle.first[0], rectangle.last[0]);
+    const auto [top, bottom] = std::minmax(rectangle.first[1], rectangle.last[1]);
+    for (std::size_t index = 0; index < scene->count(); ++index) {
+        if (index % cancelCheckInterval == 0 && stop.stop_requested()) {
+            return SelectionStatus::Cancelled;
+        }
+        const auto center = centerAt(frame, *scene, index);
+        const auto pixel = center ? projectCenter(*center, camera) : std::nullopt;
+        if (!pixel || !inViewport(*pixel, frame) ||
+            !((*pixel)[0] >= left && (*pixel)[0] <= right && (*pixel)[1] >= top && (*pixel)[1] <= bottom)) {
+            continue;
+        }
+        if (!hit(sourceIndex(frame, *scene, index), *pixel)) {
+            return SelectionStatus::LimitExceeded;
+        }
+    }
+    return SelectionStatus::Complete;
+}
+
+std::optional<std::size_t> residentIndex(const FrameState& frame, const StaticScene& scene, std::size_t id) {
+    std::size_t lower = 0;
+    std::size_t upper = scene.count();
+    while (lower < upper) {
+        const auto middle = lower + (upper - lower) / 2;
+        if (sourceIndex(frame, scene, middle) < id) {
+            lower = middle + 1;
+        } else {
+            upper = middle;
+        }
+    }
+    return lower < scene.count() && sourceIndex(frame, scene, lower) == id ? std::optional(lower)
+                                                                           : std::nullopt;
+}
 }
 
 GaussianSelection selectGaussianCenters(const FrameState& frame,
                                         SelectionRectangle rectangle,
                                         std::size_t maxHits,
                                         std::stop_token stop) {
-    const auto* scene = frame.fdu4d ? &frame.fdu4d->spatial : frame.scene.get();
-    if (!scene || !frame.width || !frame.height) {
+    GaussianSelection result;
+    result.status = visitProjectedCenters(frame, rectangle, stop, [&](std::size_t id, const auto&) {
+        if (result.sourceIndices.size() == maxHits) {
+            return false;
+        }
+        result.sourceIndices.push_back(id);
+        return true;
+    });
+    if (result.status != SelectionStatus::Complete) {
+        result.sourceIndices.clear();
+    }
+    return result;
+}
+
+GaussianSelection pickGaussianCenter(const FrameState& frame,
+                                     std::array<float, 2> pixel,
+                                     float radius,
+                                     std::stop_token stop) {
+    const SelectionRectangle rectangle{{pixel[0] - radius, pixel[1] - radius},
+                                       {pixel[0] + radius, pixel[1] + radius}};
+    std::optional<std::size_t> picked;
+    double bestDistance = radius;
+    const auto status = visitProjectedCenters(frame, rectangle, stop, [&](std::size_t id, const auto& hit) {
+        const auto distance = std::hypot(hit[0] - pixel[0], hit[1] - pixel[1]);
+        if (distance < bestDistance) {
+            picked = id;
+            bestDistance = distance;
+        }
+        return true;
+    });
+    if (status == SelectionStatus::Complete && picked) {
+        return {status, {*picked}};
+    }
+    return {status, {}};
+}
+
+std::vector<std::array<float, 2>> gaussianSelectionMarkers(const FrameState& frame,
+                                                           std::span<const std::size_t> indices,
+                                                           std::size_t maxMarkers) {
+    const auto* scene = spatialScene(frame);
+    if (!scene || !frame.width || !frame.height || indices.empty()) {
         return {};
     }
     const auto camera = cameraView(frame.camera, frame.width, frame.height);
-    const auto [left, right] = std::minmax(rectangle.first[0], rectangle.last[0]);
-    const auto [top, bottom] = std::minmax(rectangle.first[1], rectangle.last[1]);
-    GaussianSelection result;
-    result.sourceIndices.reserve(std::min(maxHits, scene->count()));
-    for (std::size_t index = 0; index < scene->count(); ++index) {
-        if (index % cancelCheckInterval == 0 && stop.stop_requested()) {
-            return {SelectionStatus::Cancelled, {}};
-        }
-        const auto center = centerAt(frame, *scene, index);
+    const auto count = std::min(maxMarkers, indices.size());
+    std::vector<std::array<float, 2>> markers;
+    markers.reserve(count);
+    for (std::size_t sample = 0; sample < count; ++sample) {
+        const auto index =
+            residentIndex(frame, *scene, indices[sampledGaussian(sample, indices.size(), count)]);
+        const auto center = index ? centerAt(frame, *scene, *index) : std::nullopt;
         const auto pixel = center ? projectCenter(*center, camera) : std::nullopt;
-        if (!pixel || !((*pixel)[0] >= left && (*pixel)[0] <= right && (*pixel)[1] >= top &&
-                        (*pixel)[1] <= bottom && (*pixel)[0] >= 0 && (*pixel)[0] < frame.width &&
-                        (*pixel)[1] >= 0 && (*pixel)[1] < frame.height)) {
-            continue;
+        if (pixel && inViewport(*pixel, frame)) {
+            markers.push_back({float((*pixel)[0] / frame.width), float((*pixel)[1] / frame.height)});
         }
-        if (result.sourceIndices.size() == maxHits) {
-            return {SelectionStatus::LimitExceeded, {}};
-        }
-        result.sourceIndices.push_back(sourceIndex(frame, *scene, index));
     }
-    return result;
+    return markers;
 }
 }
