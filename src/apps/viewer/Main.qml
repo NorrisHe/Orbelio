@@ -154,6 +154,11 @@ Rectangle {
     }
     Timer { id: outputTimer; interval: 8000; onTriggered: root.outputStatus = "" }
 
+    function showOutputStatus(message) {
+        outputStatus = message
+        outputTimer.restart()
+    }
+
     Viewport {
         id: viewport
         objectName: "viewport"

@@ -28,6 +28,7 @@ struct SceneLoadResult {
     SceneLoadTimings timings;
     std::shared_ptr<const PlySequence> sequence;
     std::shared_ptr<const Fdu4dScene> fdu4d;
+    std::optional<CenterBounds> openingBounds;
 };
 
 class SceneLoader {

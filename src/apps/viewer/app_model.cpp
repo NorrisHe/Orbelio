@@ -1,9 +1,11 @@
 #include "app_model.hpp"
+#include "opening_camera.hpp"
 #include <QPointer>
 #include <QFileInfo>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <numeric>
 
 namespace orbelio {
 namespace {
@@ -124,6 +126,7 @@ void AppModel::restoreLastScene() {
     viewport_.restoreContent(previousScene_->content);
     viewport_.setCamera(previousScene_->camera);
     modelPath_ = previousScene_->path;
+    hasSavedOpeningCamera_ = savedOpeningCamera(modelPath_).has_value();
     previousScene_.reset();
     sequencePlayer_.resume();
     resetMeasurements();
@@ -239,6 +242,7 @@ void AppModel::completeModelLoad(const QString& path, SceneLoadResult result) {
                                        pendingSequence_->frames.front().timestampSeconds);
         }
         modelPath_ = path;
+        applyOpeningCamera(result.openingBounds);
         uploadPendingVersion_ = viewport_.sceneVersion();
         ioStatus_ = "Preparing " + modelName() + " for display...";
         Q_EMIT sceneLoaded(result.ioMilliseconds);
@@ -249,6 +253,44 @@ void AppModel::completeModelLoad(const QString& path, SceneLoadResult result) {
     }
     Q_EMIT changed();
 }
+
+void AppModel::applyOpeningCamera(const std::optional<CenterBounds>& bounds) {
+    const auto saved = savedOpeningCamera(modelPath_);
+    hasSavedOpeningCamera_ = saved.has_value();
+    if (saved) {
+        viewport_.setCamera(*saved);
+        return;
+    }
+    if (const auto authored = authoredOpeningCamera(modelPath_)) {
+        viewport_.setCamera(*authored);
+        return;
+    }
+    if (bounds) {
+        std::array<float, 3> center{};
+        std::array<double, 3> span{};
+        for (std::size_t axis = 0; axis < center.size(); ++axis) {
+            center[axis] = std::midpoint(bounds->minimum[axis], bounds->maximum[axis]);
+            span[axis] = double(bounds->maximum[axis]) - bounds->minimum[axis];
+        }
+        auto camera = viewport_.camera();
+        camera.fit(center, float(.5 * std::hypot(span[0], span[1], span[2])));
+        viewport_.setCamera(camera);
+    }
+}
+
+bool AppModel::updateOpeningCamera(const std::optional<CameraState>& camera) {
+    if (loadState_ != LoadState::Ready || !viewport_.hasScene() ||
+        !setSavedOpeningCamera(modelPath_, camera)) {
+        return false;
+    }
+    hasSavedOpeningCamera_ = camera.has_value();
+    Q_EMIT changed();
+    return true;
+}
+
+bool AppModel::saveOpeningCamera() { return updateOpeningCamera(viewport_.camera()); }
+
+bool AppModel::clearOpeningCamera() { return updateOpeningCamera(std::nullopt); }
 
 void AppModel::loadModel(const QString& path) {
     if (deviceLost_) {
@@ -334,6 +376,7 @@ void AppModel::unloadModel() {
     previousScene_.reset();
     viewport_.setScene({});
     modelPath_.clear();
+    hasSavedOpeningCamera_ = false;
     loadState_ = LoadState::Empty;
     ioStatus_ = modelRead_ ? "Unloaded; cancelling the pending read" : "No model loaded";
     resetMeasurements();

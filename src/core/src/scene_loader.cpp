@@ -306,6 +306,11 @@ bool SceneLoader::enqueue(Request request, Completion completion, std::stop_toke
                 } else {
                     context.plyPreview = request.plyFrame && limits.plySequencePreview;
                     readModel(*reader, *pool, request.asset, context, result, now, stop);
+                    if (result.fdu4d) {
+                        StageTimer timer(result.timings.decodeMs, now);
+                        result.openingBounds =
+                            fduVisibleCenterBounds(*result.fdu4d, result.fdu4d->startTime, stop);
+                    }
                 }
             });
             result.timings.workerQueueMs = milliseconds(acceptedAt, startedAt);

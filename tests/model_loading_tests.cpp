@@ -1,9 +1,11 @@
 #include <app_model.hpp>
 #include <asset_reader.hpp>
+#include "fdu_fixture.hpp"
 #include <QCoreApplication>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
+#include <QSettings>
 #include <deque>
 #include <iostream>
 #include <stdexcept>
@@ -125,6 +127,77 @@ void failurePreservesSceneAndRetryResetsCamera() {
     require(fixture.model->gaussianCount() == bikerCount &&
                 fixture.viewport.frame(0, 1, 1).camera.yawDegrees == 0,
             "Retry failed or scene switching kept the previous camera");
+}
+
+void openingViewsPersistAndStayWithTheirModels() {
+    orbelio::CameraIntrinsics lens{800, 820, 400, 300, 800, 600};
+    orbelio::CameraView expected;
+    {
+        Fixture fixture;
+        fixture.loadReady(guitarPath);
+        auto camera = fixture.viewport.camera();
+        camera.orbit(31, -9);
+        camera.intrinsics = lens;
+        fixture.viewport.setCamera(camera);
+        require(fixture.model->saveOpeningCamera(), "Could not store calibrated opening camera");
+        expected = orbelio::cameraView(camera, 1500, 700);
+        fixture.loadReady(bikerPath);
+        require(!fixture.model->hasSavedOpeningCamera(), "Opening view was shared between models");
+        fixture.viewport.orbitCamera(-44, 5);
+        require(fixture.model->saveOpeningCamera(), "Could not store independent opening camera");
+    }
+    Fixture restarted;
+    restarted.model->loadModel(guitarPath);
+    restarted.completeRead();
+    const auto actual = orbelio::cameraView(restarted.viewport.camera(), 1500, 700);
+    require(actual.worldToCamera == expected.worldToCamera && actual.intrinsics == expected.intrinsics,
+            "Saved opening camera was not restored before the first renderer frame");
+    restarted.completeFrame();
+    require(restarted.model->clearOpeningCamera(), "Could not clear saved opening camera");
+    restarted.loadReady(guitarPath);
+    require(!restarted.model->hasSavedOpeningCamera() && restarted.viewport.camera().yawDegrees == 0,
+            "Clearing the saved camera did not restore automatic framing");
+    restarted.loadReady(bikerPath);
+    require(restarted.model->hasSavedOpeningCamera() && restarted.viewport.camera().yawDegrees == -44 &&
+                restarted.model->clearOpeningCamera(),
+            "Clearing one model changed the independent view of another model");
+}
+
+void fduUsesItsOpeningTimeAndFallsBackFromBadCameraData() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create FDU camera fixture directory");
+    const auto path = directory.filePath("motion.fdu4d");
+    QFile model(path);
+    const auto fdu = fdu_fixture::model();
+    require(model.open(QIODevice::WriteOnly) &&
+                model.write(fdu.data(), qsizetype(fdu.size())) == qsizetype(fdu.size()),
+            "Could not write FDU camera fixture");
+    model.close();
+    Fixture fixture;
+    fixture.loadReady(path);
+    require(fixture.viewport.camera().target == std::array{.875f, 0.f, 0.f},
+            "Opening framing ignored the FDU Gaussian position at start time");
+    QFile sidecar(path + ".camera.json");
+    constexpr auto authored =
+        R"({"schema":"orbelio.camera","version":1,"coordinates":"right/down/forward camera axes; world up is -Y","mode":"orbit","target":[1,2,3],"distance":2,"yawDegrees":22,"pitchDegrees":0,"rollDegrees":0,"verticalFieldOfViewDegrees":50,"sceneRadius":1,"projection":{"model":"pinhole","nearClip":0.01,"orthographicSpan":2}})";
+    require(sidecar.open(QIODevice::WriteOnly) && sidecar.write(authored) > 0,
+            "Could not write authored camera");
+    sidecar.close();
+    fixture.loadReady(path);
+    require(fixture.viewport.camera().yawDegrees == 22, "Authored camera did not override automatic framing");
+    fixture.viewport.orbitCamera(13, 0);
+    require(fixture.model->saveOpeningCamera(), "Could not save FDU camera override");
+    fixture.loadReady(path);
+    require(fixture.viewport.camera().yawDegrees == 35 && fixture.model->clearOpeningCamera(),
+            "User camera did not take priority over the authored camera");
+    fixture.loadReady(path);
+    require(fixture.viewport.camera().yawDegrees == 22, "Clearing did not restore the authored camera");
+    require(sidecar.open(QIODevice::WriteOnly | QIODevice::Truncate) && sidecar.write("broken") == 6,
+            "Could not corrupt authored camera fixture");
+    sidecar.close();
+    fixture.loadReady(path);
+    require(fixture.viewport.camera().target == std::array{.875f, 0.f, 0.f},
+            "Malformed camera did not fall back to FDU opening-time framing");
 }
 
 void unloadInvalidatesReadAndQueuedResult() {
@@ -303,8 +376,13 @@ void deviceLossStopsPlaybackAndRejectsFurtherLoads() {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
+        QTemporaryDir settings;
+        require(settings.isValid(), "Could not create isolated camera settings directory");
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
         latestRequestWinsWithBoundedQueues();
         failurePreservesSceneAndRetryResetsCamera();
+        openingViewsPersistAndStayWithTheirModels();
+        fduUsesItsOpeningTimeAndFallsBackFromBadCameraData();
         unloadInvalidatesReadAndQueuedResult();
         invalidDropSupersedesLoadingAndUnicodePathsWork();
         admissionAndBudgetsFailWithoutPoisoningTheSession();

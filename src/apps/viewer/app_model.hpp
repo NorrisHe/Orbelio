@@ -31,6 +31,7 @@ class AppModel final : public QObject {
     Q_PROPERTY(bool loading READ isLoading NOTIFY changed)
     Q_PROPERTY(bool hasScene READ hasScene NOTIFY changed)
     Q_PROPERTY(QString modelName READ modelName NOTIFY changed)
+    Q_PROPERTY(bool hasSavedOpeningCamera READ hasSavedOpeningCamera NOTIFY changed)
     Q_PROPERTY(QObject* timeline READ timeline CONSTANT)
     Q_PROPERTY(int maxGaussians READ maxGaussians WRITE setMaxGaussians NOTIFY renderSettingsChanged)
     Q_PROPERTY(int uploadGaussiansPerFrame READ uploadGaussiansPerFrame WRITE setUploadGaussiansPerFrame
@@ -73,6 +74,8 @@ public:
 
     QString modelPath() const { return modelPath_; }
 
+    bool hasSavedOpeningCamera() const { return hasSavedOpeningCamera_; }
+
     qulonglong gaussianCount() const { return viewport_.gaussianCount(); }
 
     unsigned shDegree() const { return viewport_.shDegree(); }
@@ -91,6 +94,8 @@ public:
     void loadModel(const QString& path);
     Q_INVOKABLE void openFiles(const QList<QUrl>& urls);
     Q_INVOKABLE void unloadModel();
+    Q_INVOKABLE bool saveOpeningCamera();
+    Q_INVOKABLE bool clearOpeningCamera();
     void acceptFrame(const FrameReport& report, const QString& error);
 Q_SIGNALS:
     void sceneLoaded(double ioMilliseconds);
@@ -116,6 +121,8 @@ private:
 
     void dispatchPendingRequest();
     void finishModelRead(const LoadRequest& request, SceneLoadResult result);
+    void applyOpeningCamera(const std::optional<CenterBounds>& bounds);
+    bool updateOpeningCamera(const std::optional<CameraState>& camera);
     void completeModelLoad(const QString& path, SceneLoadResult result);
     void failModelLoad(QString error);
     void restoreLastScene();
@@ -135,6 +142,7 @@ private:
     QString gpuName_;
     QString ioStatus_ = "Idle";
     QString modelPath_;
+    bool hasSavedOpeningCamera_ = false;
     LoadState loadState_ = LoadState::Empty;
     std::uint64_t requestGeneration_ = 0;
     MemoryCeilings cpuCeilings_;

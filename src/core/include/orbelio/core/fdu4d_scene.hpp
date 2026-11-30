@@ -1,6 +1,7 @@
 #pragma once
 #include "static_scene.hpp"
 #include <memory>
+#include <stop_token>
 
 namespace orbelio {
 struct FduPageSource {
@@ -56,4 +57,7 @@ struct Fdu4dScene {
 };
 
 StaticScene evaluateFdu4d(const Fdu4dScene& scene, double time, std::size_t maxGaussians = 0);
+std::optional<CenterBounds> fduVisibleCenterBounds(const Fdu4dScene& scene,
+                                                   double time,
+                                                   std::stop_token stop = {});
 }
