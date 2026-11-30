@@ -1,5 +1,6 @@
 #include <app_model.hpp>
 #include <asset_reader.hpp>
+#include <gaussian_export.hpp>
 #include "fdu_fixture.hpp"
 #include <QCoreApplication>
 #include <QDataStream>
@@ -53,6 +54,7 @@ class CountingReader final : public orbelio::IAssetReader {
 public:
     QStringList paths;
     orbelio::QtAssetReader reader;
+    bool streams = false;
 
     orbelio::BytePool::Lease read(std::string_view asset,
                                   orbelio::BytePool& pool,
@@ -60,14 +62,24 @@ public:
         paths.append(QString::fromUtf8(asset.data(), qsizetype(asset.size())));
         return reader.read(asset, pool, limit);
     }
+
+    std::unique_ptr<orbelio::IAssetStream> openStream(std::string_view asset) override {
+        if (!streams) {
+            return {};
+        }
+        paths.append(QString::fromUtf8(asset.data(), qsizetype(asset.size())));
+        return reader.openStream(asset);
+    }
 };
 
 struct Fixture {
+    explicit Fixture(orbelio::ModelLimits limits = {}) : loader(worker, completions, reader, pool, limits) {}
+
     orbelio::BytePool pool{orbelio::SceneLoader::modelByteBudget};
     CountingReader reader;
     ManualExecutor worker;
     ManualExecutor completions;
-    orbelio::SceneLoader loader{worker, completions, reader, pool};
+    orbelio::SceneLoader loader;
     orbelio::ViewportState viewport;
     std::unique_ptr<orbelio::AppModel> model = std::make_unique<orbelio::AppModel>(loader, viewport, pool);
 
@@ -259,6 +271,116 @@ void fduInspectorMeasuresOnlyItsCurrentEditedTime() {
     require(changed.contains("boundsMinimum") && changed["boundsMinimum"] == changed["boundsMaximum"] &&
                 std::abs(movedX - priorX - 3.) < 1e-5,
             "Inspector bounds did not follow the cropped and translated FDU source");
+}
+
+void gaussianPlyExportBakesEditsAndStreamsFduPages() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create export directory");
+    const auto input = directory.filePath("source.ply");
+    const auto output = directory.filePath("edited.ply");
+    require(QFile::copy(guitarPath, input), "Could not copy the export source");
+    Fixture fixture;
+    fixture.model->installGaussianEditor(fixture.worker, fixture.completions);
+    const auto exportFile = [&](const QString& path) {
+        require(fixture.model->exportGaussianPly(QUrl::fromLocalFile(path)), "Export was not scheduled");
+        fixture.worker.runOne();
+        fixture.completions.runOne();
+        return fixture.model->gaussianEditor()->exportStatus();
+    };
+    fixture.loadReady(input);
+    const auto source = fixture.viewport.content().scene;
+    auto edits = std::make_shared<orbelio::GaussianTransforms>();
+    edits->emplace(2,
+                   orbelio::GaussianTransform{.offset = {.25f, .5f, .75f}, .logScale = .1f, .opacity = .25f});
+    edits->emplace(8, orbelio::GaussianTransform{.visibility = orbelio::GaussianVisibility::Deleted});
+    edits->emplace(10, orbelio::GaussianTransform{.visibility = orbelio::GaussianVisibility::Hidden});
+    fixture.viewport.setEdits(
+        std::nullopt, {edits, std::make_shared<orbelio::GaussianCrop>(orbelio::GaussianCrop{2, 8, 10})});
+    require(exportFile(input).contains(QStringLiteral("失败")), "Export could overwrite its own source");
+    require(QFileInfo(input).size() == QFileInfo(guitarPath).size(), "Source PLY was changed");
+    require(exportFile(output) == QStringLiteral("模型已导出"), "Could not complete PLY export");
+    Fixture reopened;
+    reopened.loadReady(output);
+    const auto result = reopened.viewport.content().scene;
+    require(result->count() == 2 && result->opacityLogits[1] == -100.f &&
+                std::abs(result->opacityLogits[0] - std::log(1.f / 3.f)) < 1e-5 &&
+                std::abs(result->positions[0] - source->positions[6] * std::exp(.1f) - .25f) < 1e-6 &&
+                std::abs(result->logScales[0] - source->logScales[6] - .1f) < 1e-5 &&
+                result->sh0[0] == source->sh0[6],
+            "Exported geometry, opacity, cleanup or SH did not reopen faithfully");
+
+    const auto sequencePath = directory.filePath("export.gsseq");
+    QFile manifest(sequencePath);
+    const QByteArray sequence = R"({"schema":"orbelio.ply-sequence","version":1,"endTimeSeconds":1,)"
+                                R"("frames":[{"timestampSeconds":0,"path":"source.ply"}]})";
+    require(manifest.open(QIODevice::WriteOnly) && manifest.write(sequence) == sequence.size(),
+            "Could not create PLY sequence for export");
+    manifest.close();
+    orbelio::ModelLimits limits;
+    limits.plySequencePreview = true;
+    limits.gpuPreviewBytes = orbelio::ModelLimits::mebibyte;
+    Fixture ply(limits);
+    ply.reader.streams = true;
+    ply.model->installGaussianEditor(ply.worker, ply.completions);
+    ply.loadReady(sequencePath);
+    require(ply.viewport.content().scene->count() < guitarCount, "Sequence fixture did not use reduced PLY");
+    const auto framePath = directory.filePath("exported-frame.ply");
+    require(ply.model->exportGaussianPly(QUrl::fromLocalFile(framePath)),
+            "Current PLY frame export was not scheduled");
+    ply.worker.runOne();
+    ply.completions.runOne();
+    require(ply.model->gaussianEditor()->exportStatus() == QStringLiteral("模型已导出"),
+            "Could not export the full PLY frame");
+    reopened.loadReady(framePath);
+    require(reopened.viewport.gaussianCount() == guitarCount, "PLY frame export baked a reduced preview");
+
+    const auto fduPath = directory.filePath("paged.fdu4d");
+    const auto snapshot = directory.filePath("fdu-snapshot.ply");
+    const auto bytes = fdu_fixture::pagedModel();
+    QFile fduFile(fduPath);
+    require(fduFile.open(QIODevice::WriteOnly) &&
+                fduFile.write(bytes.data(), qsizetype(bytes.size())) == qsizetype(bytes.size()),
+            "Could not write paged FDU export fixture");
+    fduFile.close();
+    fixture.model->setGpuPreviewBytes(8 * orbelio::ModelLimits::mebibyte);
+    fixture.reader.streams = true;
+    fixture.loadReady(fduPath);
+    const auto fdu = fixture.viewport.content().fdu4d;
+    require(fdu && fdu->pageSource && fdu->count() < fdu->sourceCount(),
+            "FDU fixture did not use partial residency");
+    require(exportFile(snapshot) == QStringLiteral("模型已导出"), "Could not export all FDU pages");
+    reopened.loadReady(snapshot);
+    const auto baked = reopened.viewport.content().scene;
+    require(baked->count() == fdu->sourceCount() &&
+                std::abs(baked->positions[orbelio::FduPageSource::pageGaussians * 3] - 1.5f) < 1e-6,
+            "Export omitted a nonresident page or failed to condition its time");
+
+    auto shScene = std::make_shared<orbelio::StaticScene>();
+    shScene->shDegree = 1;
+    shScene->antialiased = true;
+    shScene->positions = {0, 0, 0};
+    shScene->opacityLogits = {1};
+    shScene->logScales = {-2, -3, -4};
+    shScene->rotations = {1, 0, 0, 0};
+    shScene->sh0 = {.25f, 1, -.25f};
+    shScene->shRest = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const auto harmonics = directory.filePath("harmonics.ply");
+    orbelio::FrameState harmonicFrame;
+    harmonicFrame.scene = shScene;
+    require(orbelio::exportGaussianPly(harmonics, {}, {}, harmonicFrame, {}, {}).isEmpty(),
+            "Could not export spherical harmonics");
+    reopened.loadReady(harmonics);
+    const auto harmonicResult = reopened.viewport.content().scene;
+    require(harmonicResult->shDegree == 1 && harmonicResult->antialiased &&
+                harmonicResult->sh0 == shScene->sh0 && harmonicResult->shRest == shScene->shRest,
+            "Export changed SH channel order or antialiasing metadata");
+    auto outOfRange = std::make_shared<orbelio::GaussianTransforms>();
+    outOfRange->emplace(0, orbelio::GaussianTransform{.offset = {2e10f, 0, 0}});
+    harmonicFrame.transforms = outOfRange;
+    const auto previous = QFileInfo(harmonics).size();
+    require(!orbelio::exportGaussianPly(harmonics, {}, {}, harmonicFrame, {}, {}).isEmpty() &&
+                QFileInfo(harmonics).size() == previous,
+            "Invalid edited coordinates replaced an existing export");
 }
 
 void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
@@ -643,6 +765,7 @@ int main(int argc, char** argv) {
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
         selectionTracksPlyFrameAndKeepsFduIdentity();
         fduInspectorMeasuresOnlyItsCurrentEditedTime();
+        gaussianPlyExportBakesEditsAndStreamsFduPages();
         gaussianEditsSaveAndReopenWithTheirSourceFrames();
         latestRequestWinsWithBoundedQueues();
         failurePreservesSceneAndRetryResetsCamera();

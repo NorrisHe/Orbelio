@@ -3,10 +3,12 @@
 #include <orbelio/core/executor.hpp>
 #include <orbelio/core/gaussian_selection.hpp>
 #include <orbelio/core/viewport_state.hpp>
+#include <orbelio/core/scene_loader.hpp>
 #include <QObject>
 #include <QPointF>
 #include <QTimer>
 #include <QVariantMap>
+#include <QStringList>
 #include <QVariantList>
 
 namespace orbelio {
@@ -23,6 +25,8 @@ class GaussianEditor final : public QObject {
     Q_PROPERTY(bool canRestoreVisibility READ canRestoreVisibility NOTIFY changed)
     Q_PROPERTY(bool cropped READ cropped NOTIFY changed)
     Q_PROPERTY(QVariantMap selectionBounds READ selectionBounds NOTIFY changed)
+    Q_PROPERTY(bool exporting READ exporting NOTIFY exportChanged)
+    Q_PROPERTY(QString exportStatus READ exportStatus NOTIFY exportChanged)
 public:
     GaussianEditor(ViewportState& viewport, IExecutor& worker, IExecutor& completions);
     ~GaussianEditor() override;
@@ -48,6 +52,15 @@ public:
     bool cropped() const { return bool(viewport_.edits(viewport_.editScope()).crop); }
 
     QVariantMap selectionBounds() const;
+
+    bool exporting() const { return exportOperation_.has_value(); }
+
+    QString exportStatus() const { return exportStatus_; }
+
+    void exportPly(QString destination,
+                   QStringList sourcePaths,
+                   QString plyFrame,
+                   SceneLoader::ExportReader read);
 
     Q_INVOKABLE void select(QPointF first, QPointF last, int change, double clickRadius);
     Q_INVOKABLE void clear();
@@ -84,6 +97,7 @@ Q_SIGNALS:
     void changed();
     void renderRequested();
     void boundsChanged();
+    void exportChanged();
 
 private:
     void finish(std::uint64_t request, GaussianSelection result, int change, QString error);
@@ -158,5 +172,7 @@ private:
     std::optional<std::stop_source> boundsWork_;
     std::optional<Content> desiredBounds_;
     std::optional<BoundsMeasurement> sceneBounds_;
+    std::optional<std::stop_source> exportOperation_;
+    QString exportStatus_;
 };
 }

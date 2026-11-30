@@ -105,6 +105,7 @@ public:
     Q_INVOKABLE bool saveOpeningCamera();
     Q_INVOKABLE bool clearOpeningCamera();
     Q_INVOKABLE bool saveGaussianEditDocument();
+    Q_INVOKABLE bool exportGaussianPly(const QUrl& destination);
     bool gaussianEditsDirty() const;
 
     QString gaussianEditStatus() const { return gaussianEditStatus_; }

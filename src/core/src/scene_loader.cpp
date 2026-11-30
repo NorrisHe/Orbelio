@@ -318,4 +318,23 @@ bool SceneLoader::enqueue(Request request, Completion completion, std::stop_toke
         },
         retainedMetadataBytes);
 }
+
+SceneLoader::ExportReader SceneLoader::exportReader() const {
+    auto limits = limits_;
+    limits.plySequencePreview = false;
+    limits.gpuPreviewBytes = 0;
+    return [reader = &reader_, pool = &pool_, limits, resident = resident_, now = now_](
+               std::string_view asset,
+               std::shared_ptr<const FduPageSource> source,
+               std::size_t page,
+               std::stop_token stop) {
+        return readScene(limits, resident, now, stop, [&](auto& context, auto& result) {
+            if (source) {
+                readFduPages(*reader, *pool, context, result, now, stop, std::move(source), {page});
+            } else {
+                readModel(*reader, *pool, asset, context, result, now, stop);
+            }
+        });
+    };
+}
 }

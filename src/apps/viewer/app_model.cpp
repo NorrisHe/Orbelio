@@ -65,6 +65,27 @@ bool AppModel::saveGaussianEditDocument() {
     return error.isEmpty();
 }
 
+bool AppModel::exportGaussianPly(const QUrl& destination) {
+    if (!gaussianEditor_ || gaussianEditor_->exporting() || gaussianEditor_->dragging() ||
+        loadState_ != LoadState::Ready || sequencePlayer_.playing() || sequencePlayer_.busy() ||
+        !destination.isLocalFile()) {
+        return false;
+    }
+    QStringList sources{modelPath_};
+    if (const auto* sequence = sequencePlayer_.plySequence()) {
+        sources.reserve(qsizetype(sequence->frames.size()) + 1);
+        for (const auto& entry : sequence->frames) {
+            sources.append(QString::fromStdString(entry.asset));
+        }
+    }
+    const auto frameAsset = sequencePlayer_.frameAsset();
+    gaussianEditor_->exportPly(destination.toLocalFile(),
+                               std::move(sources),
+                               frameAsset.isEmpty() ? modelPath_ : frameAsset,
+                               sceneLoader_.exportReader());
+    return true;
+}
+
 QString AppModel::modelName() const {
     return modelPath_.isEmpty() ? QStringLiteral("No model") : QFileInfo(modelPath_).fileName();
 }

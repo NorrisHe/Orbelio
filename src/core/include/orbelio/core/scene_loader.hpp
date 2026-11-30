@@ -35,6 +35,10 @@ class SceneLoader {
 public:
     static constexpr std::size_t modelByteBudget = ModelLimits{}.inputBytes;
     using Completion = std::function<void(SceneLoadResult)>;
+    using ExportReader = std::function<SceneLoadResult(std::string_view,
+                                                       std::shared_ptr<const FduPageSource>,
+                                                       std::size_t,
+                                                       std::stop_token)>;
     using Clock = std::chrono::steady_clock;
     using Now = std::function<Clock::time_point()>;
 
@@ -63,6 +67,7 @@ public:
                       std::vector<std::size_t> pages,
                       Completion completion,
                       std::stop_token stop = {});
+    ExportReader exportReader() const;
 
 private:
     struct Request;

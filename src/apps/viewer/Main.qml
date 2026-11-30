@@ -142,10 +142,24 @@ Rectangle {
         onVisibleChanged: if (visible) root.clearMovement()
         onAccepted: { outputTimer.stop(); root.outputPending = true; cameraTools.saveScreenshot(selectedFile) }
     }
+    FileDialog {
+        id: gaussianPlyDialog
+        objectName: "gaussianPlyDialog"
+        title: "导出高斯模型 PLY"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "ply"
+        nameFilters: ["Gaussian PLY (*.ply)"]
+        onVisibleChanged: if (visible) root.clearMovement()
+        onAccepted: {
+            if (!appModel.exportGaussianPly(selectedFile))
+                root.showOutputStatus("视口未就绪，无法导出模型")
+        }
+    }
 
     Shortcut {
         sequences: [StandardKey.Open]
-        enabled: !exportDialog.visible && !cameraExportDialog.visible && !screenshotDialog.visible && !modelFileDialog.visible
+        enabled: !exportDialog.visible && !cameraExportDialog.visible && !screenshotDialog.visible
+                 && !gaussianPlyDialog.visible && !modelFileDialog.visible
         onActivated: modelFileDialog.open()
     }
     Connections {
@@ -158,6 +172,10 @@ Rectangle {
                 outputTimer.restart()
             }
         }
+    }
+    Connections {
+        target: root.gaussianSelection
+        function onExportChanged() { root.showOutputStatus(root.gaussianSelection.exportStatus) }
     }
     Timer { id: outputTimer; interval: 8000; onTriggered: root.outputStatus = "" }
 
@@ -567,6 +585,7 @@ Rectangle {
         editor: root
         onCameraRequested: cameraExportDialog.open()
         onScreenshotRequested: screenshotDialog.open()
+        onGaussianPlyRequested: gaussianPlyDialog.open()
     }
     SequenceTimeline { id: sequenceTimeline; editor: root }
     DropArea {

@@ -2,8 +2,6 @@
 
 namespace orbelio::detail {
 namespace {
-constexpr float coordinateLimit = 1e10f;
-constexpr float scaleLimit = 40.f;
 constexpr float minimumQuaternionNorm = 1e-12f;
 constexpr float quaternionTolerance = 1e-6f;
 constexpr unsigned halfSignMask = 0x8000;
@@ -90,11 +88,11 @@ void normalizeRotation(StaticScene& scene, std::size_t index) {
 }
 
 void validateDecodedScene(StaticScene& scene) {
-    validateValues(scene.positions, coordinateLimit);
-    validateValues(scene.logScales, scaleLimit);
-    validateValues(scene.opacityLogits, coordinateLimit);
-    validateValues(scene.sh0, coordinateLimit);
-    validateValues(scene.shRest, coordinateLimit);
+    validateValues(scene.positions, StaticScene::coordinateLimit);
+    validateValues(scene.logScales, StaticScene::logScaleLimit);
+    validateValues(scene.opacityLogits, StaticScene::coordinateLimit);
+    validateValues(scene.sh0, StaticScene::coordinateLimit);
+    validateValues(scene.shRest, StaticScene::coordinateLimit);
     for (std::size_t index = 0; index < scene.count(); ++index) {
         normalizeRotation(scene, index);
     }

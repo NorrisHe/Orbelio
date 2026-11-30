@@ -1,4 +1,5 @@
 #include "gaussian_editor.hpp"
+#include "gaussian_export.hpp"
 #include <QPointer>
 #include <QQuaternion>
 #include <algorithm>
@@ -55,6 +56,54 @@ GaussianEditor::~GaussianEditor() {
     if (boundsWork_) {
         boundsWork_->request_stop();
     }
+    if (exportOperation_) {
+        exportOperation_->request_stop();
+    }
+}
+
+void GaussianEditor::exportPly(QString destination,
+                               QStringList sourcePaths,
+                               QString plyFrame,
+                               SceneLoader::ExportReader read) {
+    if (exporting() || dragging()) {
+        return;
+    }
+    const auto state = frame();
+    const auto stop = exportOperation_.emplace().get_token();
+    const QPointer<GaussianEditor> receiver(this);
+    auto* completions = &completions_;
+    const bool accepted = worker_.tryPost(
+        [receiver,
+         completions,
+         destination = std::move(destination),
+         sourcePaths = std::move(sourcePaths),
+         plyFrame = std::move(plyFrame),
+         read = std::move(read),
+         state,
+         stop] {
+            QString error;
+            try {
+                error = exportGaussianPly(destination, sourcePaths, plyFrame, state, read, stop);
+            } catch (const std::exception& exception) {
+                error = QString::fromUtf8(exception.what());
+            }
+            completions->tryPost([receiver, error = std::move(error)] {
+                if (receiver) {
+                    receiver->exportOperation_.reset();
+                    receiver->exportStatus_ = error.isEmpty() ? QStringLiteral("模型已导出")
+                                                              : QStringLiteral("模型导出失败：") + error;
+                    Q_EMIT receiver->exportChanged();
+                }
+            });
+        },
+        sizeof(state));
+    if (accepted) {
+        exportStatus_ = QStringLiteral("正在导出 PLY…");
+    } else {
+        exportOperation_.reset();
+        exportStatus_ = QStringLiteral("导出队列繁忙，请重试");
+    }
+    Q_EMIT exportChanged();
 }
 
 QVariantMap GaussianEditor::selectionBounds() const {
