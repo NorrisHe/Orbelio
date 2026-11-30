@@ -155,6 +155,60 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     require(editor.markers() == later, "Redo after an FDU seek did not restore the translated center");
 }
 
+void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create isolated edit directory");
+    const auto first = directory.filePath("first.ply");
+    const auto second = directory.filePath("second.ply");
+    const auto manifest = directory.filePath("sequence.gsseq");
+    require(QFile::copy(guitarPath, first) && QFile::copy(guitarPath, second), "Could not copy PLY fixtures");
+    QFile sequence(manifest);
+    const QByteArray contents =
+        R"({"schema":"orbelio.ply-sequence","version":1,"endTimeSeconds":2,)"
+        R"("frames":[{"timestampSeconds":0,"path":"first.ply"},{"timestampSeconds":1,"path":"second.ply"}]})";
+    require(sequence.open(QIODevice::WriteOnly) && sequence.write(contents) == contents.size(),
+            "Could not write PLY sequence fixture");
+    sequence.close();
+    const auto move = std::make_shared<orbelio::GaussianTranslations>();
+    move->emplace(14, std::array{.25f, -.5f, .75f});
+    const auto originalSize = QFileInfo(first).size();
+    {
+        Fixture editor;
+        editor.loadReady(first);
+        editor.viewport.setTranslations(std::nullopt, move);
+        require(editor.model->gaussianEditsDirty() && editor.model->saveGaussianEditDocument() &&
+                    !editor.model->gaussianEditsDirty(),
+                "Static edits did not save");
+        editor.loadReady(manifest);
+        editor.viewport.setTranslations(1., move);
+        require(editor.model->saveGaussianEditDocument(), "PLY frame edit did not save");
+    }
+    {
+        Fixture reopened;
+        reopened.loadReady(first);
+        require(reopened.viewport.frame(0, 100, 100).translations &&
+                    *reopened.viewport.frame(0, 100, 100).translations == *move &&
+                    !reopened.model->gaussianEditsDirty() && QFileInfo(first).size() == originalSize,
+                "Opening a fresh Viewer did not restore the static edit or changed the source");
+        reopened.viewport.setTranslations(std::nullopt, {});
+        require(reopened.model->saveGaussianEditDocument(), "Removing the last edit could not be saved");
+        reopened.loadReady(manifest);
+        require(!reopened.viewport.frame(0, 100, 100).translations && reopened.viewport.translations(1.) &&
+                    *reopened.viewport.translations(1.) == *move,
+                "The saved PLY edit applied to the wrong frame");
+    }
+    QFile replaced(second);
+    require(replaced.open(QIODevice::Append) && replaced.write("\n") == 1, "Could not replace edited source");
+    replaced.close();
+    Fixture reopened;
+    reopened.loadReady(manifest);
+    require(!reopened.viewport.translations(1.) && !reopened.model->gaussianEditStatus().isEmpty(),
+            "Edits were applied to a changed PLY source");
+    reopened.loadReady(first);
+    require(!reopened.viewport.content().edits && !reopened.model->gaussianEditsDirty(),
+            "A removed edit reappeared after reopening");
+}
+
 void latestRequestWinsWithBoundedQueues() {
     Fixture fixture;
     fixture.model->loadModel(guitarPath);
@@ -264,6 +318,19 @@ void fduUsesItsOpeningTimeAndFallsBackFromBadCameraData() {
     fixture.loadReady(path);
     require(fixture.viewport.camera().target == std::array{.875f, 0.f, 0.f},
             "Malformed camera did not fall back to FDU opening-time framing");
+    const auto edit = std::make_shared<orbelio::GaussianTranslations>();
+    edit->emplace(0, std::array{.125f, 0.f, 0.f});
+    fixture.viewport.setTranslations(std::nullopt, edit);
+    require(fixture.model->saveGaussianEditDocument(), "Could not save FDU source edit");
+    Fixture reopened;
+    reopened.loadReady(path);
+    const auto initial = reopened.viewport.frame(0, 100, 100);
+    reopened.viewport.setFduTime(initial.fdu4d->endTime);
+    const auto later = reopened.viewport.frame(0, 100, 100);
+    require(initial.translations && *initial.translations == *edit &&
+                initial.timestampSeconds != later.timestampSeconds &&
+                initial.translations == later.translations,
+            "Fresh Viewer lost the saved FDU source edit after Seek");
 }
 
 void unloadInvalidatesReadAndQueuedResult() {
@@ -446,6 +513,7 @@ int main(int argc, char** argv) {
         require(settings.isValid(), "Could not create isolated camera settings directory");
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
         selectionTracksPlyFrameAndKeepsFduIdentity();
+        gaussianEditsSaveAndReopenWithTheirSourceFrames();
         latestRequestWinsWithBoundedQueues();
         failurePreservesSceneAndRetryResetsCamera();
         openingViewsPersistAndStayWithTheirModels();

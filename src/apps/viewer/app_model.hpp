@@ -35,6 +35,8 @@ class AppModel final : public QObject {
     Q_PROPERTY(bool hasSavedOpeningCamera READ hasSavedOpeningCamera NOTIFY changed)
     Q_PROPERTY(QObject* timeline READ timeline CONSTANT)
     Q_PROPERTY(orbelio::GaussianEditor* gaussianEditor READ gaussianEditor CONSTANT)
+    Q_PROPERTY(bool gaussianEditsDirty READ gaussianEditsDirty NOTIFY changed)
+    Q_PROPERTY(QString gaussianEditStatus READ gaussianEditStatus NOTIFY changed)
     Q_PROPERTY(int maxGaussians READ maxGaussians WRITE setMaxGaussians NOTIFY renderSettingsChanged)
     Q_PROPERTY(int uploadGaussiansPerFrame READ uploadGaussiansPerFrame WRITE setUploadGaussiansPerFrame
                    NOTIFY renderSettingsChanged)
@@ -102,6 +104,11 @@ public:
     Q_INVOKABLE void unloadModel();
     Q_INVOKABLE bool saveOpeningCamera();
     Q_INVOKABLE bool clearOpeningCamera();
+    Q_INVOKABLE bool saveGaussianEditDocument();
+    bool gaussianEditsDirty() const;
+
+    QString gaussianEditStatus() const { return gaussianEditStatus_; }
+
     void acceptFrame(const FrameReport& report, const QString& error);
 Q_SIGNALS:
     void sceneLoaded(double ioMilliseconds);
@@ -154,11 +161,15 @@ private:
     MemoryCeilings cpuCeilings_;
     MemoryCeilings gpuCeilings_;
     std::optional<std::stop_source> modelRead_;
+    std::shared_ptr<const GaussianEditDocument> savedGaussianEdits_;
+    QString gaussianEditStatus_;
 
     struct DisplayedScene {
         ViewportState::ContentSnapshot content;
         CameraState camera;
         QString path;
+        std::shared_ptr<const GaussianEditDocument> savedEdits;
+        QString editStatus;
     };
 
     std::optional<DisplayedScene> previousScene_;

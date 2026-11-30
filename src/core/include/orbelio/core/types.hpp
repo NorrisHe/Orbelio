@@ -31,6 +31,7 @@ struct FrameCapture {
 
 using GaussianTranslations = std::map<std::size_t, std::array<float, 3>>;
 using GaussianEditDocument = std::map<std::optional<double>, std::shared_ptr<const GaussianTranslations>>;
+inline constexpr std::size_t gaussianEditPointLimit = 1'048'576;
 
 struct FrameState {
     std::shared_ptr<const StaticScene> scene;

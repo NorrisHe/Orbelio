@@ -1,4 +1,5 @@
 #include "app_model.hpp"
+#include "gaussian_edit_file.hpp"
 #include "opening_camera.hpp"
 #include <QPointer>
 #include <QFileInfo>
@@ -35,6 +36,32 @@ void AppModel::installGaussianEditor(IExecutor& worker, IExecutor& completions) 
     gaussianEditor_ = std::make_unique<GaussianEditor>(viewport_, worker, completions);
     connect(this, &AppModel::sceneChanged, gaussianEditor_.get(), &GaussianEditor::reset);
     connect(gaussianEditor_.get(), &GaussianEditor::renderRequested, this, &AppModel::frameRequested);
+    connect(gaussianEditor_.get(), &GaussianEditor::renderRequested, this, [this] {
+        gaussianEditStatus_.clear();
+        Q_EMIT changed();
+    });
+}
+
+bool AppModel::gaussianEditsDirty() const {
+    const auto current = viewport_.content().edits;
+    return current != savedGaussianEdits_ &&
+           (!current || !savedGaussianEdits_ || *current != *savedGaussianEdits_);
+}
+
+bool AppModel::saveGaussianEditDocument() {
+    if (loadState_ != LoadState::Ready || !gaussianEditsDirty()) {
+        return false;
+    }
+    const auto current = viewport_.content().edits;
+    const auto error = saveGaussianEdits(modelPath_, sequencePlayer_.plySequence(), current.get());
+    if (error.isEmpty()) {
+        savedGaussianEdits_ = current;
+        gaussianEditStatus_ = QStringLiteral("编辑已保存");
+    } else {
+        gaussianEditStatus_ = QStringLiteral("保存编辑失败：") + error;
+    }
+    Q_EMIT changed();
+    return error.isEmpty();
 }
 
 QString AppModel::modelName() const {
@@ -132,6 +159,8 @@ void AppModel::restoreLastScene() {
     viewport_.restoreContent(previousScene_->content);
     viewport_.setCamera(previousScene_->camera);
     modelPath_ = previousScene_->path;
+    savedGaussianEdits_ = previousScene_->savedEdits;
+    gaussianEditStatus_ = previousScene_->editStatus;
     hasSavedOpeningCamera_ = savedOpeningCamera(modelPath_).has_value();
     previousScene_.reset();
     sequencePlayer_.resume();
@@ -235,7 +264,11 @@ void AppModel::completeModelLoad(const QString& path, SceneLoadResult result) {
         performance_.clear();
         lastUiRefresh_ = {};
         if (!previousScene_) {
-            previousScene_ = DisplayedScene{viewport_.content(), viewport_.camera(), modelPath_};
+            previousScene_ = DisplayedScene{viewport_.content(),
+                                            viewport_.camera(),
+                                            modelPath_,
+                                            savedGaussianEdits_,
+                                            gaussianEditStatus_};
         }
         if (result.fdu4d) {
             viewport_.setFdu4d(std::move(result.fdu4d));
@@ -248,6 +281,10 @@ void AppModel::completeModelLoad(const QString& path, SceneLoadResult result) {
                                        pendingSequence_->frames.front().timestampSeconds);
         }
         modelPath_ = path;
+        auto edits = loadGaussianEdits(path, pendingSequence_.get(), viewport_.gaussianCount());
+        viewport_.setEditDocument(edits.document);
+        savedGaussianEdits_ = std::move(edits.document);
+        gaussianEditStatus_ = std::move(edits.error);
         applyOpeningCamera(result.openingBounds);
         uploadPendingVersion_ = viewport_.sceneVersion();
         ioStatus_ = "Preparing " + modelName() + " for display...";
@@ -382,6 +419,8 @@ void AppModel::unloadModel() {
     previousScene_.reset();
     viewport_.setScene({});
     modelPath_.clear();
+    savedGaussianEdits_.reset();
+    gaussianEditStatus_.clear();
     hasSavedOpeningCamera_ = false;
     loadState_ = LoadState::Empty;
     ioStatus_ = modelRead_ ? "Unloaded; cancelling the pending read" : "No model loaded";

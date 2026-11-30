@@ -79,6 +79,19 @@ ColumnLayout {
                     fields.forEach(field => field.clear())
             }
         }
+        UiButton {
+            objectName: "saveGaussianEditsButton"
+            text: "保存编辑"
+            enabled: appModel.loadState === "Ready" && (appModel.gaussianEditsDirty ?? false)
+            onClicked: appModel.saveGaussianEditDocument()
+        }
+        Text {
+            text: appModel.gaussianEditStatus ?? ""
+            visible: text.length > 0
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+            color: editor.muted
+        }
     }
     Repeater {
         model: [["名称", panel.info.name], ["格式", panel.info.format], ["表示", panel.info.representation],

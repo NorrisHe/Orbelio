@@ -37,6 +37,8 @@ public:
 
     bool active() const { return sequence_ || fdu4d_; }
 
+    const PlySequence* plySequence() const { return sequence_.get(); }
+
     bool playing() const { return timer_.isActive(); }
 
     bool looping() const { return looping_; }

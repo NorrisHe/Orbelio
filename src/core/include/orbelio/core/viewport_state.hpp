@@ -17,6 +17,10 @@ public:
 
     ContentSnapshot content() const { return {scene_, sequenceTime_, fdu4d_, edits_}; }
 
+    void setEditDocument(std::shared_ptr<const GaussianEditDocument> document) {
+        edits_ = std::move(document);
+    }
+
     std::optional<double> editScope() const { return fdu4d_ ? std::nullopt : sequenceTime_; }
 
     std::shared_ptr<const GaussianTranslations> translations(std::optional<double> scope) const {

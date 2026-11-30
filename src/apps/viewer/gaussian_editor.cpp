@@ -6,7 +6,7 @@
 
 namespace orbelio {
 namespace {
-constexpr std::size_t maximumSelection = 1'048'576;
+constexpr std::size_t maximumSelection = gaussianEditPointLimit;
 constexpr std::size_t maximumMarkers = 128;
 constexpr std::size_t historyLimit = 20;
 constexpr std::size_t historyPointLimit = 4 * maximumSelection;
@@ -73,7 +73,15 @@ bool GaussianEditor::translate(double x, double y, double z) {
             after->erase(id);
         }
     }
-    if (after->size() > maximumSelection) {
+    auto documentPointCount = after->size();
+    if (const auto document = viewport_.content().edits) {
+        for (const auto& [scope, translations] : *document) {
+            if (scope != plyFrameTime_) {
+                documentPointCount += translations->size();
+            }
+        }
+    }
+    if (documentPointCount > gaussianEditPointLimit) {
         error_ = QStringLiteral("编辑超出预算");
         Q_EMIT changed();
         return false;
