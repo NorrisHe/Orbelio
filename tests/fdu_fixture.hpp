@@ -2,6 +2,7 @@
 #include <bit>
 #include <cstdint>
 #include <string>
+#include <orbelio/core/fdu4d_scene.hpp>
 
 namespace fdu_fixture {
 template <class T> void append(std::string& bytes, T value) {
@@ -42,6 +43,31 @@ inline std::string model() {
                         .2f,
                         .1f}) {
         append(bytes, value);
+    }
+    return bytes;
+}
+
+inline std::string pagedModel() {
+    constexpr auto pagePoints = orbelio::FduPageSource::pageGaussians;
+    constexpr auto headerBytes = 64;
+    auto bytes = model();
+    const auto row = bytes.substr(headerBytes);
+    bytes.resize(headerBytes);
+    std::string gaussianCount;
+    append(gaussianCount, std::uint64_t(2 * pagePoints));
+    bytes.replace(16, gaussianCount.size(), gaussianCount);
+    bytes.reserve(headerBytes + 2 * pagePoints * row.size());
+    for (const auto time : {0.f, 1.f}) {
+        auto pageRow = row;
+        std::string value;
+        append(value, time + 1.f);
+        pageRow.replace(0, sizeof(float), value);
+        value.clear();
+        append(value, time);
+        pageRow.replace(3 * sizeof(float), sizeof(float), value);
+        for (std::size_t i = 0; i < pagePoints; ++i) {
+            bytes += pageRow;
+        }
     }
     return bytes;
 }

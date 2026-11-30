@@ -43,7 +43,7 @@ public:
 
     bool busy() const {
         if (fdu4d_) {
-            return suspended_ || pending_ || (fdu4d_->pageSource && read_) ||
+            return suspended_ || pending_ || (fdu4d_->pageSource && read_ && !read_->prefetch) ||
                    requestedTime_ != displayedTime_;
         }
         return active() &&
@@ -145,8 +145,12 @@ private:
     bool acceptsPartialFrames() const;
     void commitDisplayedFrame();
     void dispatchFdu();
-    void requestFduPages(std::vector<std::size_t> pages);
+    const std::vector<std::size_t>& selectedFduPages();
+    bool dispatchFduPages();
+    void prefetchFduPages();
+    bool requestFduPages(std::vector<std::size_t> pages, bool prefetch);
     void finishFduRead(std::uint64_t generation, SceneLoadResult result);
+    std::size_t fduCacheBytes() const;
     void prefetchNext();
     bool queueRead(std::size_t index, bool prefetch);
     void finishRead(std::uint64_t generation, SceneLoadResult result);
@@ -169,6 +173,16 @@ private:
     ViewportState& viewport_;
     std::shared_ptr<const PlySequence> sequence_;
     std::shared_ptr<const Fdu4dScene> fdu4d_;
+    std::shared_ptr<const Fdu4dScene> prefetchedFdu_;
+    std::optional<double> fduSelectionTime_;
+    std::optional<double> fduPrefetchAttemptedFor_;
+    std::vector<std::size_t> fduSelectedPages_;
+    std::uint64_t fduPageRequests_ = 0;
+    std::uint64_t fduPrefetchHits_ = 0;
+    std::uint64_t fduPrefetchInFlightHits_ = 0;
+    std::uint64_t fduPrefetchReads_ = 0;
+    std::uint64_t fduPrefetchCancellations_ = 0;
+    RollingMetric fduPrefetchReadMs_;
     double displayedTime_ = 0;
     std::map<std::size_t, CacheEntry> cache_;
     std::optional<PendingFrame> pending_;

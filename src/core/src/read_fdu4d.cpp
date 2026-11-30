@@ -180,6 +180,8 @@ std::shared_ptr<const FduPageSource> createPageSource(IAssetStream& stream,
     source->fileBytes = stream.size();
     source->pageLimit = pages;
     source->gpuBytesPerPage = gpuPage;
+    source->maxDecodedBytesPerPage =
+        (layout.stride + framingFloatCount * sizeof(float)) * FduPageSource::pageGaussians;
     source->samples.reserve(sampleCount);
     readPageSamples(stream, layout, *source);
     return source;

@@ -33,6 +33,8 @@ void SequencePlayer::suspend() {
     if (read_) {
         read_->stop.request_stop();
     }
+    prefetchedFdu_.reset();
+    fduPrefetchAttemptedFor_.reset();
     cancelSeek();
     restorePendingFrame();
     Q_EMIT changed();
@@ -50,6 +52,14 @@ void SequencePlayer::clear() {
     suspend();
     sequence_.reset();
     fdu4d_.reset();
+    fduSelectionTime_.reset();
+    fduSelectedPages_.clear();
+    fduPageRequests_ = 0;
+    fduPrefetchHits_ = 0;
+    fduPrefetchInFlightHits_ = 0;
+    fduPrefetchReads_ = 0;
+    fduPrefetchCancellations_ = 0;
+    fduPrefetchReadMs_ = RollingMetric{};
     displayedTime_ = 0;
     cache_.clear();
     cacheBytes_ = 0;
@@ -118,6 +128,9 @@ void SequencePlayer::setPlaying(bool enabled) {
         if (active() && !suspended_ && error_.isEmpty()) {
             clock_.start();
             timer_.start();
+            if (fdu4d_ && fdu4d_->pageSource) {
+                dispatchFdu();
+            }
         }
     } else {
         timer_.stop();
@@ -170,7 +183,7 @@ void SequencePlayer::request(double seconds) {
     requestedTime_ = seconds;
     desiredIndex_ = fdu4d_ ? std::size_t(fdu4d_->sampleAt(seconds)) : sequence_->frameAt(seconds);
     const bool seekPreview = sequence_ && viewport_.renderSettings().sequencePreview && !playing();
-    if (read_ && desiredIndex_ != read_->index &&
+    if (sequence_ && read_ && desiredIndex_ != read_->index &&
         (seekPreview || (read_->prefetch && desiredIndex_ != displayedIndex_))) {
         read_->stop.request_stop();
     }
@@ -222,33 +235,82 @@ void SequencePlayer::dispatchFdu() {
             return;
         }
     }
-    if (fdu4d_->pageSource) {
-        auto pages = fdu4d_->pageSource->pagesAt(requestedTime_, viewport_.renderSettings().gpuPreviewBytes);
-        if (pages.empty()) {
-            if (read_) {
-                read_->stop.request_stop();
-            }
-            restorePendingFrame();
-            fail("GPU preview budget cannot hold an FDU page");
-            return;
-        }
-        if (read_) {
-            if (!playing() && read_->pages != pages) {
-                read_->stop.request_stop();
-            }
-            return;
-        }
-        if (pages != fdu4d_->sourcePages) {
-            if (pending_ && !playing()) {
-                ++supersededPreviewFrames_;
-                restorePendingFrame();
-            }
-            requestFduPages(std::move(pages));
-            return;
-        }
+    if (fdu4d_->pageSource && !dispatchFduPages()) {
+        return;
     }
     if (pending_ || requestedTime_ != displayedTime_) {
         present(desiredIndex_, {}, fdu4d_);
+    }
+}
+
+const std::vector<std::size_t>& SequencePlayer::selectedFduPages() {
+    const auto time = FduPageSource::selectionTime(requestedTime_);
+    if (fduSelectionTime_ != time) {
+        fduSelectionTime_ = time;
+        fduSelectedPages_ = fdu4d_->pageSource->pagesAt(time, viewport_.renderSettings().gpuPreviewBytes);
+    }
+    return fduSelectedPages_;
+}
+
+bool SequencePlayer::dispatchFduPages() {
+    const auto& pages = selectedFduPages();
+    if (pages.empty()) {
+        if (read_) {
+            read_->stop.request_stop();
+        }
+        restorePendingFrame();
+        fail("GPU preview budget cannot hold an FDU page");
+        return false;
+    }
+    const bool alreadyResident = pages == fdu4d_->sourcePages;
+    const bool pastPrefetchWindow = fduPrefetchAttemptedFor_ != fduSelectionTime_;
+    if (read_ && read_->pages != pages &&
+        (!playing() || (read_->prefetch && (!alreadyResident || pastPrefetchWindow)))) {
+        read_->stop.request_stop();
+    }
+    if (alreadyResident) {
+        if (pastPrefetchWindow) {
+            prefetchedFdu_.reset();
+        }
+        prefetchFduPages();
+        return true;
+    }
+    if (prefetchedFdu_ && prefetchedFdu_->sourcePages == pages) {
+        ++fduPageRequests_;
+        ++fduPrefetchHits_;
+        present(desiredIndex_, {}, std::exchange(prefetchedFdu_, {}));
+    } else if (!read_) {
+        prefetchedFdu_.reset();
+        if (pending_ && !playing()) {
+            ++supersededPreviewFrames_;
+            restorePendingFrame();
+        }
+        ++fduPageRequests_;
+        if (!requestFduPages(pages, false)) {
+            fail("FDU page IO queue is busy or stopped; seek again to retry");
+        }
+    }
+    return false;
+}
+
+void SequencePlayer::prefetchFduPages() {
+    if (!playing() || read_ || prefetchedFdu_ || fduPrefetchAttemptedFor_ == fduSelectionTime_) {
+        return;
+    }
+    fduPrefetchAttemptedFor_ = fduSelectionTime_;
+    auto next = *fduSelectionTime_ + FduPageSource::selectionIntervalSeconds;
+    if (next > endTime()) {
+        if (!looping_) {
+            return;
+        }
+        next = startTime();
+    }
+    const auto& source = *fdu4d_->pageSource;
+    auto pages = source.pagesAt(next, viewport_.renderSettings().gpuPreviewBytes);
+    const auto bytes = pages.size() * source.maxDecodedBytesPerPage;
+    if (!pages.empty() && pages != fduSelectedPages_ && bytes <= loader_.limits().sequenceCacheBytes &&
+        bytes <= loader_.residentAvailableBytes()) {
+        requestFduPages(std::move(pages), true);
     }
 }
 
@@ -257,6 +319,9 @@ void SequencePlayer::previewBudgetChanged() {
         if (read_) {
             read_->stop.request_stop();
         }
+        prefetchedFdu_.reset();
+        fduSelectionTime_.reset();
+        fduPrefetchAttemptedFor_.reset();
         restorePendingFrame();
         if (error_.startsWith("GPU preview budget cannot hold")) {
             error_.clear();
@@ -265,10 +330,10 @@ void SequencePlayer::previewBudgetChanged() {
     }
 }
 
-void SequencePlayer::requestFduPages(std::vector<std::size_t> pages) {
+bool SequencePlayer::requestFduPages(std::vector<std::size_t> pages, bool prefetch) {
     const auto generation = generation_;
     const QPointer<SequencePlayer> receiver(this);
-    read_ = PendingRead{desiredIndex_, false, {}, std::move(pages)};
+    read_ = PendingRead{desiredIndex_, prefetch, {}, std::move(pages)};
     const auto accepted = loader_.loadFduPages(
         fdu4d_->pageSource,
         read_->pages,
@@ -280,21 +345,38 @@ void SequencePlayer::requestFduPages(std::vector<std::size_t> pages) {
         read_->stop.get_token());
     if (!accepted) {
         read_.reset();
-        fail("FDU page IO queue is busy or stopped; seek again to retry");
     }
+    return accepted;
 }
 
 void SequencePlayer::finishFduRead(std::uint64_t generation, SceneLoadResult result) {
     auto read = std::exchange(read_, std::nullopt);
-    if (generation != generation_ || read->stop.stop_requested() ||
-        read->pages !=
-            fdu4d_->pageSource->pagesAt(requestedTime_, viewport_.renderSettings().gpuPreviewBytes)) {
+    if (generation != generation_ || read->stop.stop_requested()) {
+        if (generation == generation_ && read->prefetch) {
+            ++fduPrefetchCancellations_;
+        }
         result = {};
         dispatch();
         return;
     }
     ++frameReads_;
     addLoadTimings(result.timings);
+    const bool current = read->pages == selectedFduPages();
+    if (read->prefetch && result.fdu4d) {
+        ++fduPrefetchReads_;
+        fduPrefetchReadMs_.add(result.timings.readMs);
+        if (current) {
+            ++fduPageRequests_;
+            ++fduPrefetchInFlightHits_;
+        } else if (playing() && fduPrefetchAttemptedFor_ == fduSelectionTime_) {
+            prefetchedFdu_ = std::move(result.fdu4d);
+        }
+    }
+    if (!current || (read->prefetch && !result.fdu4d)) {
+        result = {};
+        dispatch();
+        return;
+    }
     if (!result.fdu4d) {
         restorePendingFrame();
         fail(QString::fromStdString(result.error));
@@ -341,6 +423,13 @@ void SequencePlayer::makeReadHeadroom() {
 }
 
 void SequencePlayer::trimCache(std::size_t bytes) {
+    if (fduCacheBytes() > bytes) {
+        prefetchedFdu_.reset();
+    }
+    if (fdu4d_ && fdu4d_->pageSource && read_ && read_->prefetch &&
+        read_->pages.size() * fdu4d_->pageSource->maxDecodedBytesPerPage > bytes) {
+        read_->stop.request_stop();
+    }
     while (cacheBytes_ > bytes && evictOldestUnused()) {
     }
 }
@@ -352,7 +441,12 @@ std::size_t SequencePlayer::discardableCacheBytes() const {
             bytes += cached.scene->memory.bytes();
         }
     }
-    return bytes;
+    return bytes + fduCacheBytes();
+}
+
+std::size_t SequencePlayer::fduCacheBytes() const {
+    return prefetchedFdu_ ? prefetchedFdu_->spatial.memory.bytes() + prefetchedFdu_->temporalMemory.bytes()
+                          : 0;
 }
 
 bool SequencePlayer::evictOldestUnused() {
@@ -628,6 +722,16 @@ QVariantMap SequencePlayer::statistics() const {
     if (fdu4d_ && fdu4d_->pageSource) {
         result["pagedFduReads"] = qulonglong(frameReads_);
         result["residentFduGaussians"] = qulonglong(fdu4d_->count());
+        result["fduPageRequests"] = qulonglong(fduPageRequests_);
+        result["fduPrefetchHits"] = qulonglong(fduPrefetchHits_);
+        result["fduPrefetchInFlightHits"] = qulonglong(fduPrefetchInFlightHits_);
+        result["fduPrefetchReads"] = qulonglong(fduPrefetchReads_);
+        result["fduPrefetchCancellations"] = qulonglong(fduPrefetchCancellations_);
+        result["fduPrefetchReadMs"] = metric(fduPrefetchReadMs_);
+        result["cacheBytes"] = qulonglong(fduCacheBytes());
+        result["cacheCapacityBytes"] = qulonglong(loader_.limits().sequenceCacheBytes);
+        result["cacheHits"] = qulonglong(fduPrefetchHits_);
+        result["cacheLookups"] = qulonglong(fduPageRequests_);
     }
     if (sequence_) {
         result["prefetchedFrames"] = qulonglong(prefetchedFrames_);

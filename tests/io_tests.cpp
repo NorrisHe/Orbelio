@@ -214,33 +214,11 @@ void checkStreamedFduScene(orbelio::QtIoExecutor& io) {
             "Failed streamed decode retained a scene or input lease");
 }
 
-QByteArray pagedFduFixture() {
-    constexpr auto pagePoints = orbelio::FduPageSource::pageGaussians;
-    constexpr auto headerBytes = 64;
-    auto model = fdu_fixture::model();
-    const auto row = model.substr(headerBytes);
-    model.resize(headerBytes);
-    std::string gaussianCount;
-    fdu_fixture::append(gaussianCount, std::uint64_t(2 * pagePoints));
-    model.replace(16, gaussianCount.size(), gaussianCount);
-    QByteArray result(model.data(), model.size());
-    for (const auto time : {0.f, 1.f}) {
-        std::string value;
-        fdu_fixture::append(value, time + 1.f);
-        auto pageRow = row;
-        pageRow.replace(0, sizeof(float), value);
-        value.clear();
-        fdu_fixture::append(value, time);
-        pageRow.replace(3 * sizeof(float), sizeof(float), value);
-        result += QByteArray(pageRow.data(), pageRow.size()).repeated(pagePoints);
-    }
-    return result;
-}
-
 void checkFduPageReload(orbelio::QtIoExecutor& io) {
-    const auto bytes = pagedFduFixture();
+    const auto bytes = fdu_fixture::pagedModel();
+    const auto size = qsizetype(bytes.size());
     QTemporaryFile asset(QDir::tempPath() + "/orbelio-paged-XXXXXX.fdu4d");
-    require(asset.open() && asset.write(bytes) == bytes.size(), "Could not write paged FDU fixture");
+    require(asset.open() && asset.write(bytes.data(), size) == size, "Could not write paged FDU fixture");
     asset.close();
     orbelio::QtAssetReader reader;
     orbelio::BytePool pool(ioByteBudget);
