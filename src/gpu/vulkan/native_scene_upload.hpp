@@ -8,7 +8,7 @@ namespace orbelio {
 
 class NativeSceneUpload {
 public:
-    enum class Change { None, Time, Upload };
+    enum class Change { None, Time, Upload, Edit };
     static constexpr std::size_t pageGaussians = 65'536;
 
     NativeSceneUpload(VmaAllocator allocator, NativeBufferCounts& counts);
@@ -39,7 +39,7 @@ public:
 
     std::uint64_t evictions() const { return evictions_; }
 
-    std::size_t stagingBytes() const { return staging_.capacity; }
+    std::size_t stagingBytes() const { return staging_.capacity + editStaging_.capacity; }
 
     std::size_t requiredModelBytes() const { return uploadedCount_ * bytesPerGaussian(); }
 
@@ -62,6 +62,10 @@ private:
     std::size_t previewUploadEnd() const;
     std::size_t positionStride() const;
     std::size_t harmonicStride() const;
+    std::size_t decodedIndex(std::size_t slot) const;
+    std::size_t sourceIndex(std::size_t decoded) const;
+    void prepareEdits(std::size_t end);
+    void recordEdits(VkCommandBuffer command);
     void packPosition(std::byte* output, std::size_t source) const;
     void packOrientation(std::byte* output, std::size_t source) const;
     void packHarmonics(std::byte* output, std::size_t source) const;
@@ -75,6 +79,10 @@ private:
     std::vector<Page> pages_;
     std::vector<std::size_t> previewSources_;
     NativeBuffer staging_;
+    NativeBuffer editStaging_;
+    std::vector<std::size_t> editSlots_;
+    std::shared_ptr<const GaussianTranslations> translations_;
+    std::shared_ptr<const GaussianTranslations> uploadedTranslations_;
     std::shared_ptr<const StaticScene> scene_;
     GaussianTemporalView temporal_;
     std::size_t requestedCount_ = 0;

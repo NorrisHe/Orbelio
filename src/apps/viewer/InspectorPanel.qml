@@ -51,6 +51,34 @@ ColumnLayout {
             visible: text.length > 0
             color: editor.muted
         }
+        Text { text: "世界坐标平移"; color: editor.muted }
+        RowLayout {
+            Layout.fillWidth: true
+            Repeater {
+                id: translationFields
+                model: ["X", "Y", "Z"]
+                TextField {
+                    required property string modelData
+                    objectName: "gaussianTranslation" + modelData
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    placeholderText: modelData
+                    Accessible.name: modelData + " 轴位移"
+                }
+            }
+        }
+        UiButton {
+            objectName: "applyGaussianTranslationButton"
+            text: "应用平移"
+            enabled: appModel.loadState === "Ready" && (editor.gaussianSelection?.count ?? 0) > 0
+                     && !(editor.gaussianSelection?.busy ?? false)
+            onClicked: {
+                const fields = [translationFields.itemAt(0), translationFields.itemAt(1), translationFields.itemAt(2)]
+                const values = fields.map(field => Number(field.text))
+                if (editor.gaussianSelection.translate(values[0], values[1], values[2]))
+                    fields.forEach(field => field.clear())
+            }
+        }
     }
     Repeater {
         model: [["名称", panel.info.name], ["格式", panel.info.format], ["表示", panel.info.representation],

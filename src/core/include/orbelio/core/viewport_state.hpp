@@ -12,9 +12,31 @@ public:
         std::shared_ptr<const StaticScene> scene;
         std::optional<double> sequenceTime;
         std::shared_ptr<const Fdu4dScene> fdu4d;
+        std::shared_ptr<const GaussianEditDocument> edits;
     };
 
-    ContentSnapshot content() const { return {scene_, sequenceTime_, fdu4d_}; }
+    ContentSnapshot content() const { return {scene_, sequenceTime_, fdu4d_, edits_}; }
+
+    std::optional<double> editScope() const { return fdu4d_ ? std::nullopt : sequenceTime_; }
+
+    std::shared_ptr<const GaussianTranslations> translations(std::optional<double> scope) const {
+        if (!edits_) {
+            return {};
+        }
+        const auto it = edits_->find(scope);
+        return it == edits_->end() ? nullptr : it->second;
+    }
+
+    void setTranslations(std::optional<double> scope, std::shared_ptr<const GaussianTranslations> value) {
+        auto updated = edits_ ? std::make_shared<GaussianEditDocument>(*edits_)
+                              : std::make_shared<GaussianEditDocument>();
+        if (value && !value->empty()) {
+            updated->insert_or_assign(scope, std::move(value));
+        } else {
+            updated->erase(scope);
+        }
+        edits_ = updated->empty() ? nullptr : std::move(updated);
+    }
 
     void setScene(std::shared_ptr<const StaticScene> scene) {
         const bool sceneChanged = scene_ != scene || bool(fdu4d_);
@@ -22,6 +44,7 @@ public:
             scene_ = std::move(scene);
             fdu4d_.reset();
             sequenceTime_.reset();
+            edits_.reset();
             ++sceneVersion_;
             if (sceneChanged) {
                 resetCamera();
@@ -42,6 +65,7 @@ public:
         const bool changed = scene_ || fdu4d_ != scene;
         scene_.reset();
         fdu4d_ = std::move(scene);
+        edits_.reset();
         sequenceTime_ = fdu4d_ ? std::optional(fdu4d_->startTime) : std::nullopt;
         ++sceneVersion_;
         if (changed) {
@@ -60,10 +84,13 @@ public:
         }
     }
 
-    void restoreContent(const ContentSnapshot& previous) {
+    void restoreContent(const ContentSnapshot& previous, bool keepEdits = false) {
         scene_ = previous.scene;
         sequenceTime_ = previous.sequenceTime;
         fdu4d_ = previous.fdu4d;
+        if (!keepEdits) {
+            edits_ = previous.edits;
+        }
         ++sceneVersion_;
     }
 
@@ -131,7 +158,8 @@ public:
                 .timestampSeconds = sequenceTime_.value_or(time),
                 .width = std::max(1u, width),
                 .height = std::max(1u, height),
-                .renderSettings = renderSettings_};
+                .renderSettings = renderSettings_,
+                .translations = translations(editScope())};
     }
 
 private:
@@ -145,5 +173,6 @@ private:
     std::uint64_t captureSerial_ = 0;
     std::optional<double> sequenceTime_;
     RenderSettings renderSettings_;
+    std::shared_ptr<const GaussianEditDocument> edits_;
 };
 }

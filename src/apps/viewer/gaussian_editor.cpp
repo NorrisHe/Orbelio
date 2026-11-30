@@ -8,6 +8,8 @@ namespace orbelio {
 namespace {
 constexpr std::size_t maximumSelection = 1'048'576;
 constexpr std::size_t maximumMarkers = 128;
+constexpr std::size_t historyLimit = 20;
+constexpr std::size_t historyPointLimit = 4 * maximumSelection;
 constexpr int replaceSelection = 0;
 constexpr int extendSelection = 1;
 constexpr int reduceSelection = 2;
@@ -35,6 +37,97 @@ void GaussianEditor::clear() {
     markers_.clear();
     error_.clear();
     Q_EMIT changed();
+}
+
+void GaussianEditor::reset() {
+    undo_.clear();
+    redo_.clear();
+    clear();
+}
+
+bool GaussianEditor::selectionIsCurrent() const {
+    return viewport_.hasScene() && !selected_.empty() && !busy() && viewport_.editScope() == plyFrameTime_;
+}
+
+bool GaussianEditor::translate(double x, double y, double z) {
+    if (!selectionIsCurrent()) {
+        return false;
+    }
+    const std::array delta{float(x), float(y), float(z)};
+    if (delta == std::array<float, 3>{} ||
+        !std::ranges::all_of(delta, [](float component) { return std::isfinite(component); })) {
+        return false;
+    }
+    const auto before = viewport_.translations(plyFrameTime_);
+    auto after =
+        before ? std::make_shared<GaussianTranslations>(*before) : std::make_shared<GaussianTranslations>();
+    for (const auto id : selected_) {
+        auto& offset = (*after)[id];
+        for (std::size_t axis = 0; axis < delta.size(); ++axis) {
+            offset[axis] += delta[axis];
+            if (!std::isfinite(offset[axis])) {
+                return false;
+            }
+        }
+        if (offset == std::array<float, 3>{}) {
+            after->erase(id);
+        }
+    }
+    if (after->size() > maximumSelection) {
+        error_ = QStringLiteral("编辑超出预算");
+        Q_EMIT changed();
+        return false;
+    }
+    undo_.push_back({plyFrameTime_, before, after});
+    std::size_t historyPoints = 0;
+    auto oldest = undo_.size();
+    while (oldest && undo_.size() - oldest < historyLimit) {
+        const auto& change = undo_[oldest - 1];
+        historyPoints += (change.before ? change.before->size() : 0) + change.after->size();
+        if (historyPoints > historyPointLimit) {
+            break;
+        }
+        --oldest;
+    }
+    undo_.erase(undo_.begin(), undo_.begin() + std::ptrdiff_t(oldest));
+    redo_.clear();
+    viewport_.setTranslations(plyFrameTime_, after);
+    publish();
+    return true;
+}
+
+void GaussianEditor::undo() {
+    if (undo_.empty()) {
+        return;
+    }
+    const auto& change = undo_.back();
+    viewport_.setTranslations(change.scope, change.before);
+    redo_.push_back(std::move(undo_.back()));
+    undo_.pop_back();
+    publish();
+}
+
+void GaussianEditor::redo() {
+    if (redo_.empty()) {
+        return;
+    }
+    const auto& change = redo_.back();
+    viewport_.setTranslations(change.scope, change.after);
+    undo_.push_back(std::move(redo_.back()));
+    redo_.pop_back();
+    publish();
+}
+
+void GaussianEditor::publish() {
+    cancelPending();
+    error_.clear();
+    if (viewport_.editScope() != plyFrameTime_) {
+        clear();
+    } else {
+        updateMarkers();
+        Q_EMIT changed();
+    }
+    Q_EMIT renderRequested();
 }
 
 void GaussianEditor::observeFrame(const FrameStats& stats) {

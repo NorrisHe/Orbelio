@@ -33,7 +33,8 @@ AppModel::~AppModel() {
 
 void AppModel::installGaussianEditor(IExecutor& worker, IExecutor& completions) {
     gaussianEditor_ = std::make_unique<GaussianEditor>(viewport_, worker, completions);
-    connect(this, &AppModel::sceneChanged, gaussianEditor_.get(), &GaussianEditor::clear);
+    connect(this, &AppModel::sceneChanged, gaussianEditor_.get(), &GaussianEditor::reset);
+    connect(gaussianEditor_.get(), &GaussianEditor::renderRequested, this, &AppModel::frameRequested);
 }
 
 QString AppModel::modelName() const {

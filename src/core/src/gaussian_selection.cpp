@@ -7,17 +7,33 @@ namespace {
 constexpr double alphaCutoff = .5 / 255.;
 constexpr std::size_t cancelCheckInterval = 4096;
 
+std::size_t sourceIndex(const FrameState& frame, const StaticScene& scene, std::size_t index) {
+    if (frame.fdu4d && frame.fdu4d->pageSource) {
+        constexpr auto capacity = FduPageSource::pageGaussians;
+        return frame.fdu4d->sourcePages[index / capacity] * capacity + index % capacity;
+    }
+    return sampledGaussian(index, scene.sourceCount(), scene.count());
+}
+
 std::optional<std::array<float, 3>> centerAt(const FrameState& frame,
                                              const StaticScene& scene,
                                              std::size_t index) {
-    if (frame.fdu4d) {
-        return visibleFduCenter(*frame.fdu4d, index, frame.timestampSeconds);
-    }
-    if (1 / (1 + std::exp(-double(scene.opacityLogits[index]))) < alphaCutoff) {
-        return {};
-    }
     const auto x = index * 3;
-    return std::array{scene.positions[x], scene.positions[x + 1], scene.positions[x + 2]};
+    std::optional<std::array<float, 3>> center;
+    if (frame.fdu4d) {
+        center = visibleFduCenter(*frame.fdu4d, index, frame.timestampSeconds);
+    } else if (1 / (1 + std::exp(-double(scene.opacityLogits[index]))) >= alphaCutoff) {
+        center = std::array{scene.positions[x], scene.positions[x + 1], scene.positions[x + 2]};
+    }
+    if (center && frame.translations) {
+        const auto it = frame.translations->find(sourceIndex(frame, scene, index));
+        if (it != frame.translations->end()) {
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                (*center)[axis] += it->second[axis];
+            }
+        }
+    }
+    return center;
 }
 
 double dot(const std::array<double, 3>& point, const std::array<float, 3>& axis) {
@@ -36,14 +52,6 @@ std::optional<std::array<double, 2>> projectCenter(const std::array<float, 3>& c
     const auto divisor = camera.projection == CameraProjection::Orthographic ? 1. : depth;
     return std::array{camera.intrinsics[0] * dot(relative, camera.right) / divisor + camera.intrinsics[2],
                       camera.intrinsics[1] * dot(relative, camera.down) / divisor + camera.intrinsics[3]};
-}
-
-std::size_t sourceIndex(const FrameState& frame, const StaticScene& scene, std::size_t index) {
-    if (frame.fdu4d && frame.fdu4d->pageSource) {
-        constexpr auto capacity = FduPageSource::pageGaussians;
-        return frame.fdu4d->sourcePages[index / capacity] * capacity + index % capacity;
-    }
-    return sampledGaussian(index, scene.sourceCount(), scene.count());
 }
 
 const StaticScene* spatialScene(const FrameState& frame) {

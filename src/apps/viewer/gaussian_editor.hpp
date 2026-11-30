@@ -14,6 +14,8 @@ class GaussianEditor final : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QVariantList markers READ markers NOTIFY changed)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
 public:
     GaussianEditor(ViewportState& viewport, IExecutor& worker, IExecutor& completions);
     ~GaussianEditor() override;
@@ -26,12 +28,21 @@ public:
 
     QVariantList markers() const { return markers_; }
 
+    bool canUndo() const { return !undo_.empty(); }
+
+    bool canRedo() const { return !redo_.empty(); }
+
     Q_INVOKABLE void select(QPointF first, QPointF last, int change, double clickRadius);
     Q_INVOKABLE void clear();
+    Q_INVOKABLE bool translate(double x, double y, double z);
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
+    void reset();
     void observeFrame(const FrameStats& frame);
 
 Q_SIGNALS:
     void changed();
+    void renderRequested();
 
 private:
     void finish(std::uint64_t request, GaussianSelection result, int change, QString error);
@@ -39,6 +50,15 @@ private:
     bool applySelection(std::vector<std::size_t> hits, int change);
     void cancelPending();
     FrameState frame() const;
+    bool selectionIsCurrent() const;
+
+    struct TranslationChange {
+        std::optional<double> scope;
+        std::shared_ptr<const GaussianTranslations> before;
+        std::shared_ptr<const GaussianTranslations> after;
+    };
+
+    void publish();
 
     ViewportState& viewport_;
     IExecutor& worker_;
@@ -47,6 +67,8 @@ private:
     std::uint64_t request_ = 0;
     std::optional<double> plyFrameTime_;
     std::vector<std::size_t> selected_;
+    std::vector<TranslationChange> undo_;
+    std::vector<TranslationChange> redo_;
     QVariantList markers_;
     QString error_;
     std::uint32_t width_ = 0;

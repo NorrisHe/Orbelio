@@ -604,7 +604,7 @@ void SequencePlayer::restorePendingFrame() {
         return;
     }
     if (!pending_->visible) {
-        viewport_.restoreContent(pending_->previous);
+        viewport_.restoreContent(pending_->previous, true);
     }
     pending_.reset();
 }

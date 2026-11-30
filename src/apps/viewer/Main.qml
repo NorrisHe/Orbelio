@@ -305,6 +305,20 @@ Rectangle {
                     }
                 }
             }
+            UiButton {
+                objectName: "undoGaussianEditButton"
+                text: "撤销"
+                visible: root.selectionMode
+                enabled: appModel.loadState === "Ready" && (root.gaussianSelection?.canUndo ?? false)
+                onClicked: root.gaussianSelection.undo()
+            }
+            UiButton {
+                objectName: "redoGaussianEditButton"
+                text: "重做"
+                visible: root.selectionMode
+                enabled: appModel.loadState === "Ready" && (root.gaussianSelection?.canRedo ?? false)
+                onClicked: root.gaussianSelection.redo()
+            }
             Item { Layout.fillWidth: true }
             UiButton {
                 objectName: "exportButton"

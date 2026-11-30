@@ -111,14 +111,22 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     worker.runOne();
     completions.runOne();
     require(editor.count() == 1, "Current PLY frame was not selected");
+    const std::array translation{.25f, 0.f, 0.f};
+    require(editor.translate(.25, 0, 0) && viewport.frame(0, 100, 100).translations->at(0) == translation,
+            "PLY translation was not published for the current frame");
     editor.select({0, 0}, {1, 1}, 0, 0);
     viewport.setSequenceFrame(ply, 1);
     observe();
     worker.runOne();
     require(editor.count() == 0 && !editor.busy() && completions.tasks.empty(),
             "A stale PLY query published results after changing frames");
+    require(!viewport.frame(0, 100, 100).translations,
+            "An independent PLY frame inherited another frame's edit");
+    viewport.setSequenceFrame(ply, 0);
+    require(viewport.frame(0, 100, 100).translations->at(0) == translation,
+            "Returning to an edited PLY frame lost its translation");
 
-    editor.clear();
+    editor.reset();
     auto fdu = std::make_shared<orbelio::Fdu4dScene>();
     fdu->spatial.positions = {0, 0, 0};
     fdu->spatial.opacityLogits = {1};
@@ -131,10 +139,20 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     worker.runOne();
     completions.runOne();
     const auto before = editor.markers();
+    require(editor.translate(.25, 0, 0) && editor.markers() != before,
+            "FDU translation did not move its marker");
+    const auto translated = editor.markers();
     viewport.setFduTime(.5);
     observe();
-    require(editor.count() == 1 && !editor.markers().empty() && editor.markers() != before,
+    require(editor.count() == 1 && !editor.markers().empty() && editor.markers() != translated &&
+                viewport.frame(0, 100, 100).translations->at(0) == translation,
             "FDU seek discarded the selected source identity or used its stale projected center");
+    const auto later = editor.markers();
+    editor.undo();
+    require(!viewport.frame(0, 100, 100).translations && editor.markers() != later,
+            "Undo after FDU seek did not clear the source translation");
+    editor.redo();
+    require(editor.markers() == later, "Redo after an FDU seek did not restore the translated center");
 }
 
 void latestRequestWinsWithBoundedQueues() {
