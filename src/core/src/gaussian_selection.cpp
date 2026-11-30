@@ -19,9 +19,13 @@ std::optional<std::array<float, 3>> centerAt(const FrameState& frame,
                                              const StaticScene& scene,
                                              std::size_t index) {
     const auto x = index * 3;
+    const auto id = frame.crop || frame.transforms ? sourceIndex(frame, scene, index) : 0;
+    if (frame.crop && !std::ranges::binary_search(*frame.crop, id)) {
+        return {};
+    }
     const GaussianTransform* edit = nullptr;
     if (frame.transforms) {
-        const auto it = frame.transforms->find(sourceIndex(frame, scene, index));
+        const auto it = frame.transforms->find(id);
         if (it != frame.transforms->end()) {
             edit = &it->second;
         }

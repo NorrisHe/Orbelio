@@ -35,6 +35,8 @@ public:
 
     bool limitedPreview() const { return !previewSources_.empty(); }
 
+    const auto& cropMask() const { return cropMask_; }
+
     std::size_t residentPages() const;
 
     std::uint64_t evictions() const { return evictions_; }
@@ -57,6 +59,7 @@ private:
     std::array<std::size_t, 3> strides() const;
     std::size_t bytesPerGaussian() const;
     void updatePreview(std::vector<std::size_t> sources);
+    void updateCrop(std::shared_ptr<const GaussianCrop> crop);
     std::size_t nextMissingPage(std::size_t begin, std::size_t end) const;
     std::pair<std::size_t, std::size_t> uploadRange(std::size_t end) const;
     std::size_t previewUploadEnd() const;
@@ -84,6 +87,8 @@ private:
     std::vector<std::size_t> editSlots_;
     std::shared_ptr<const GaussianTransforms> transforms_;
     std::shared_ptr<const GaussianTransforms> uploadedTransforms_;
+    std::shared_ptr<const GaussianCrop> crop_;
+    std::shared_ptr<const std::vector<std::uint32_t>> cropMask_;
     std::shared_ptr<const StaticScene> scene_;
     GaussianTemporalView temporal_;
     std::size_t requestedCount_ = 0;

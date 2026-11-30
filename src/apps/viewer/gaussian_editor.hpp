@@ -19,6 +19,7 @@ class GaussianEditor final : public QObject {
     Q_PROPERTY(QPointF pivot READ pivot NOTIFY changed)
     Q_PROPERTY(bool dragging READ dragging NOTIFY changed)
     Q_PROPERTY(bool canRestoreVisibility READ canRestoreVisibility NOTIFY changed)
+    Q_PROPERTY(bool cropped READ cropped NOTIFY changed)
 public:
     GaussianEditor(ViewportState& viewport, IExecutor& worker, IExecutor& completions);
     ~GaussianEditor() override;
@@ -41,6 +42,8 @@ public:
 
     bool canRestoreVisibility() const;
 
+    bool cropped() const { return bool(viewport_.edits(viewport_.editScope()).crop); }
+
     Q_INVOKABLE void select(QPointF first, QPointF last, int change, double clickRadius);
     Q_INVOKABLE void clear();
     Q_INVOKABLE bool translate(double x, double y, double z);
@@ -51,6 +54,8 @@ public:
     Q_INVOKABLE bool hideSelection();
     Q_INVOKABLE bool deleteSelection();
     Q_INVOKABLE bool restoreVisibility();
+    Q_INVOKABLE bool cropToSelection();
+    Q_INVOKABLE bool clearCrop();
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE bool beginDrag(int kind, QPointF location);
@@ -88,10 +93,13 @@ private:
                     std::shared_ptr<const GaussianTransforms> after);
     void updateCentroid();
 
+    bool commitLayer(std::optional<double> scope, GaussianEditLayer before, GaussianEditLayer after);
+    bool checkEditBudget(std::optional<double> scope, std::size_t count);
+
     struct TransformChange {
         std::optional<double> scope;
-        std::shared_ptr<const GaussianTransforms> before;
-        std::shared_ptr<const GaussianTransforms> after;
+        GaussianEditLayer before;
+        GaussianEditLayer after;
     };
 
     struct Drag {

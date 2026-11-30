@@ -145,6 +145,37 @@ bool GaussianEditor::restoreVisibility() {
                       }));
 }
 
+bool GaussianEditor::cropToSelection() {
+    if (drag_ || !selectionIsCurrent()) {
+        return false;
+    }
+    const auto scope = viewport_.editScope();
+    const auto before = viewport_.edits(scope);
+    auto keep = std::make_shared<GaussianCrop>();
+    if (before.crop) {
+        std::ranges::set_intersection(*before.crop, selected_, std::back_inserter(*keep));
+    } else {
+        *keep = selected_;
+    }
+    if (keep->empty() || (before.crop && *before.crop == *keep)) {
+        return false;
+    }
+    auto after = before;
+    after.crop = std::move(keep);
+    return commitLayer(scope, before, std::move(after));
+}
+
+bool GaussianEditor::clearCrop() {
+    const auto scope = viewport_.editScope();
+    const auto before = viewport_.edits(scope);
+    if (drag_ || busy() || !before.crop) {
+        return false;
+    }
+    auto after = before;
+    after.crop.reset();
+    return commitLayer(scope, before, std::move(after));
+}
+
 bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCentroid) {
     if (drag_ || !selectionIsCurrent() || !delta.valid() || delta == GaussianTransform{}) {
         return false;
@@ -201,20 +232,25 @@ std::shared_ptr<const GaussianTransforms> GaussianEditor::revise(
     if (!anyChanged) {
         return {};
     }
-    auto documentPointCount = after->size();
+    const auto scope = viewport_.editScope();
+    const auto crop = viewport_.edits(scope).crop;
+    return checkEditBudget(scope, after->size() + (crop ? crop->size() : 0)) ? after : nullptr;
+}
+
+bool GaussianEditor::checkEditBudget(std::optional<double> scope, std::size_t count) {
     if (const auto document = viewport_.content().edits) {
-        for (const auto& [scope, transforms] : *document) {
-            if (scope != viewport_.editScope()) {
-                documentPointCount += transforms->size();
+        for (const auto& [otherScope, layer] : *document) {
+            if (scope != otherScope) {
+                count += layer.size();
             }
         }
     }
-    if (documentPointCount > gaussianEditPointLimit) {
+    if (count > gaussianEditPointLimit) {
         error_ = QStringLiteral("编辑超出预算");
         Q_EMIT changed();
-        return {};
+        return false;
     }
-    return after;
+    return true;
 }
 
 bool GaussianEditor::commitTransform(std::shared_ptr<const GaussianTransforms> before,
@@ -228,12 +264,22 @@ bool GaussianEditor::commitEdit(std::optional<double> scope,
     if (!after) {
         return false;
     }
+    const auto crop = viewport_.edits(scope).crop;
+    return commitLayer(scope, {std::move(before), crop}, {std::move(after), crop});
+}
+
+bool GaussianEditor::commitLayer(std::optional<double> scope,
+                                 GaussianEditLayer before,
+                                 GaussianEditLayer after) {
+    if (!checkEditBudget(scope, after.size())) {
+        return false;
+    }
     undo_.push_back({scope, before, after});
     std::size_t historyPoints = 0;
     auto oldest = undo_.size();
     while (oldest && undo_.size() - oldest < historyLimit) {
         const auto& change = undo_[oldest - 1];
-        historyPoints += (change.before ? change.before->size() : 0) + change.after->size();
+        historyPoints += change.before.size() + change.after.size();
         if (historyPoints > historyPointLimit) {
             break;
         }
@@ -241,7 +287,7 @@ bool GaussianEditor::commitEdit(std::optional<double> scope,
     }
     undo_.erase(undo_.begin(), undo_.begin() + std::ptrdiff_t(oldest));
     redo_.clear();
-    viewport_.setTransforms(scope, after);
+    viewport_.setEdits(scope, std::move(after));
     publish();
     return true;
 }
@@ -252,7 +298,7 @@ void GaussianEditor::undo() {
         return;
     }
     const auto& change = undo_.back();
-    viewport_.setTransforms(change.scope, change.before);
+    viewport_.setEdits(change.scope, change.before);
     redo_.push_back(std::move(undo_.back()));
     undo_.pop_back();
     publish();
@@ -264,7 +310,7 @@ void GaussianEditor::redo() {
         return;
     }
     const auto& change = redo_.back();
-    viewport_.setTransforms(change.scope, change.after);
+    viewport_.setEdits(change.scope, change.after);
     undo_.push_back(std::move(redo_.back()));
     redo_.pop_back();
     publish();

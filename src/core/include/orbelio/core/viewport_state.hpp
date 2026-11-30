@@ -28,19 +28,32 @@ public:
 
     std::optional<double> editScope() const { return fdu4d_ ? std::nullopt : sequenceTime_; }
 
-    std::shared_ptr<const GaussianTransforms> transforms(std::optional<double> scope) const {
+    GaussianEditLayer edits(std::optional<double> scope) const {
         if (!edits_) {
             return {};
         }
         const auto it = edits_->find(scope);
-        return it == edits_->end() ? nullptr : it->second;
+        return it == edits_->end() ? GaussianEditLayer{} : it->second;
+    }
+
+    std::shared_ptr<const GaussianTransforms> transforms(std::optional<double> scope) const {
+        return edits(scope).transforms;
     }
 
     void setTransforms(std::optional<double> scope, std::shared_ptr<const GaussianTransforms> value) {
+        auto layer = edits(scope);
+        layer.transforms = std::move(value);
+        setEdits(scope, std::move(layer));
+    }
+
+    void setEdits(std::optional<double> scope, GaussianEditLayer layer) {
         auto updated = edits_ ? std::make_shared<GaussianEditDocument>(*edits_)
                               : std::make_shared<GaussianEditDocument>();
-        if (value && !value->empty()) {
-            updated->insert_or_assign(scope, std::move(value));
+        if (layer.transforms && layer.transforms->empty()) {
+            layer.transforms.reset();
+        }
+        if (layer.crop || layer.transforms) {
+            updated->insert_or_assign(scope, std::move(layer));
         } else {
             updated->erase(scope);
         }
@@ -159,6 +172,7 @@ public:
     void setRenderSettings(RenderSettings settings) { renderSettings_ = settings; }
 
     FrameState frame(double time, std::uint32_t width, std::uint32_t height) const {
+        const auto layer = edits(editScope());
         return {.scene = scene_,
                 .fdu4d = fdu4d_,
                 .sceneVersion = sceneVersion_,
@@ -168,9 +182,9 @@ public:
                 .width = std::max(1u, width),
                 .height = std::max(1u, height),
                 .renderSettings = renderSettings_,
-                .transforms = previewTransforms_ && previewVersion_ == sceneVersion_
-                                  ? previewTransforms_
-                                  : transforms(editScope())};
+                .transforms = previewTransforms_ && previewVersion_ == sceneVersion_ ? previewTransforms_
+                                                                                     : layer.transforms,
+                .crop = layer.crop};
     }
 
 private:

@@ -159,6 +159,7 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
         previewBudget_ = nextBudget;
         temporal_ = nextTemporal;
         updatePreview(std::move(sources));
+        updateCrop(frame.crop);
         uploadedCount_ = 0;
         ++uploads_;
         return Change::Upload;
@@ -168,14 +169,47 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
         auto sources = previewSources(*scene_, temporal_, requestedCount_, previewBudget_);
         if (sources != previewSources_) {
             updatePreview(std::move(sources));
+            updateCrop(frame.crop);
             ++uploads_;
             return Change::Upload;
         }
+    }
+    if (crop_ != frame.crop) {
+        updateCrop(frame.crop);
+        return Change::Edit;
     }
     if (transforms_ != uploadedTransforms_) {
         return Change::Edit;
     }
     return timeChanged ? Change::Time : Change::None;
+}
+
+void NativeSceneUpload::updateCrop(std::shared_ptr<const GaussianCrop> crop) {
+    crop_ = std::move(crop);
+    cropMask_.reset();
+    if (!crop_) {
+        return;
+    }
+    auto mask = std::make_shared<std::vector<std::uint32_t>>((targetCount_ + 31) / 32);
+    std::size_t lower = 0;
+    for (const auto id : *crop_) {
+        auto upper = targetCount_;
+        while (lower < upper) {
+            const auto middle = lower + (upper - lower) / 2;
+            if (sourceIndex(decodedIndex(middle)) < id) {
+                lower = middle + 1;
+            } else {
+                upper = middle;
+            }
+        }
+        if (lower == targetCount_) {
+            break;
+        }
+        if (sourceIndex(decodedIndex(lower)) == id) {
+            (*mask)[lower / 32] |= std::uint32_t(1) << (lower % 32);
+        }
+    }
+    cropMask_ = std::move(mask);
 }
 
 void NativeSceneUpload::updatePreview(std::vector<std::size_t> sources) {

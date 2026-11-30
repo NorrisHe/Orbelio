@@ -2,6 +2,7 @@
 layout(set = 0, binding = CAMERA_BINDING, std430) readonly buffer Camera {
     vec4 intrinsics;
     vec4 clipping;
+    uint cropMask[];
 } camera;
 layout(push_constant) uniform Parameters {
     vec4 right;

@@ -58,7 +58,8 @@ struct NativeGaussianRenderer::Impl {
                                  const PreparedFrame& prepared,
                                  FrameReport& report) {
         model.reserveModel(prepared.uploadEnd);
-        projection.reserve(prepared.capacity);
+        const auto& crop = model.cropMask();
+        projection.reserve(prepared.capacity, crop ? crop->size() : 0);
         output.reserveTargets(frame, prepared.capture.count != 0, report);
         projection.reserveNormals(prepared.capacity, output.targets().hasNormals());
         rasterizer.ensureNormals();

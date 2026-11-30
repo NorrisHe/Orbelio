@@ -115,6 +115,7 @@ void main() {
     indices[index] = index;
     keys[index] = 0xffffffffu;
     p.projected.values[index].color = vec4(0, 0, 0, -1);
+    if (camera.clipping.w != 0 && (camera.cropMask[index / 32u] & (1u << (index % 32u))) == 0u) return;
     bool temporal = (p.controls.w & 4u) != 0;
     vec4 position = p.positions.values[localIndex*(temporal ? 2 : 1)];
     float sourceOpacity = 1.0/(1.0+exp(-position.w));

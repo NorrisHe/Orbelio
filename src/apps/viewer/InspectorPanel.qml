@@ -128,6 +128,20 @@ ColumnLayout {
                 onClicked: editor.gaussianSelection.restoreVisibility()
             }
         }
+        RowLayout {
+            UiButton {
+                objectName: "cropToGaussianSelectionButton"
+                text: "裁剪至选区"
+                enabled: panel.selectionEditable
+                onClicked: editor.gaussianSelection.cropToSelection()
+            }
+            UiButton {
+                objectName: "clearGaussianCropButton"
+                text: "取消裁剪"
+                enabled: panel.editReady && (editor.gaussianSelection?.cropped ?? false)
+                onClicked: editor.gaussianSelection.clearCrop()
+            }
+        }
         UiButton {
             objectName: "saveGaussianEditsButton"
             text: "保存编辑"

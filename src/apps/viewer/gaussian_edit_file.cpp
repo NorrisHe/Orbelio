@@ -11,9 +11,9 @@
 namespace orbelio {
 namespace {
 constexpr quint32 magic = 0x4f524245;
-constexpr quint32 version = 3;
+constexpr quint32 version = 4;
 constexpr quint32 pointLimit = gaussianEditPointLimit;
-constexpr qint64 maximumFileBytes = 28 + 66 * qint64(pointLimit);
+constexpr qint64 maximumFileBytes = 28 + 70 * qint64(pointLimit);
 constexpr quint32 assetScope = std::numeric_limits<quint32>::max();
 
 struct FileStamp {
@@ -83,7 +83,11 @@ GaussianEditFile loadGaussianEdits(const QString& path,
         input >> frame;
         const auto frameStamp = readStamp(input);
         input >> count;
-        if (!count || count > remaining ||
+        quint32 cropCount = 0;
+        if (fileVersion >= 4) {
+            input >> cropCount;
+        }
+        if ((!count && !cropCount) || count > remaining || cropCount > remaining - count ||
             (sequence ? frame >= sequence->frames.size() : frame != assetScope)) {
             return invalid;
         }
@@ -95,7 +99,7 @@ GaussianEditFile loadGaussianEdits(const QString& path,
             }
             scope = entry.timestampSeconds;
         }
-        remaining -= count;
+        remaining -= count + cropCount;
         auto transforms = std::make_shared<GaussianTransforms>();
         for (quint32 point = 0; point < count; ++point) {
             quint32 id = 0;
@@ -124,7 +128,22 @@ GaussianEditFile loadGaussianEdits(const QString& path,
             }
             transforms->emplace_hint(transforms->end(), id, edit);
         }
-        if (!result->emplace(scope, std::move(transforms)).second) {
+        auto crop = std::make_shared<GaussianCrop>();
+        crop->reserve(cropCount);
+        for (quint32 point = 0; point < cropCount; ++point) {
+            quint32 id = 0;
+            input >> id;
+            if (input.status() != QDataStream::Ok || (!sequence && id >= sourceCount) ||
+                (!crop->empty() && id <= crop->back())) {
+                return invalid;
+            }
+            crop->push_back(id);
+        }
+        if (!result
+                 ->emplace(scope,
+                           GaussianEditLayer{count ? std::move(transforms) : nullptr,
+                                             cropCount ? std::move(crop) : nullptr})
+                 .second) {
             return invalid;
         }
     }
@@ -155,11 +174,11 @@ QString saveGaussianEdits(const QString& path,
            << quint32(document ? document->size() : 0);
     quint32 remaining = pointLimit;
     if (document) {
-        for (const auto& [scope, transforms] : *document) {
-            if (transforms->size() > remaining) {
+        for (const auto& [scope, layer] : *document) {
+            if (layer.size() > remaining) {
                 return QStringLiteral("编辑文件超出容量");
             }
-            remaining -= quint32(transforms->size());
+            remaining -= quint32(layer.size());
             auto index = assetScope;
             auto identity = *source;
             if (sequence && scope) {
@@ -174,13 +193,22 @@ QString saveGaussianEdits(const QString& path,
             } else if (sequence || scope) {
                 return QStringLiteral("编辑范围与源模型不匹配");
             }
-            output << index << identity.bytes << identity.modifiedMs << quint32(transforms->size());
-            for (const auto& [id, edit] : *transforms) {
-                output << quint32(id) << edit.offset[0] << edit.offset[1] << edit.offset[2]
-                       << edit.rotation[0] << edit.rotation[1] << edit.rotation[2] << edit.rotation[3]
-                       << edit.logScale;
-                output << quint8(edit.visibility) << quint8(edit.opacity.has_value())
-                       << edit.opacity.value_or(0.f);
+            output << index << identity.bytes << identity.modifiedMs
+                   << quint32(layer.transforms ? layer.transforms->size() : 0)
+                   << quint32(layer.crop ? layer.crop->size() : 0);
+            if (layer.transforms) {
+                for (const auto& [id, edit] : *layer.transforms) {
+                    output << quint32(id) << edit.offset[0] << edit.offset[1] << edit.offset[2]
+                           << edit.rotation[0] << edit.rotation[1] << edit.rotation[2] << edit.rotation[3]
+                           << edit.logScale;
+                    output << quint8(edit.visibility) << quint8(edit.opacity.has_value())
+                           << edit.opacity.value_or(0.f);
+                }
+            }
+            if (layer.crop) {
+                for (const auto id : *layer.crop) {
+                    output << quint32(id);
+                }
             }
         }
     }

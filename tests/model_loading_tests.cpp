@@ -188,6 +188,17 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     require(editor.restoreVisibility() && viewport.transforms(std::nullopt)->at(0).opacity == .5f &&
                 orbelio::gaussianSelectionCentroid(viewport.frame(0, 100, 100), ids),
             "Restoring deleted FDU geometry lost its opacity or source transform");
+    editor.select({0, 0}, {1, 1}, 0, 0);
+    worker.runOne();
+    completions.runOne();
+    require(editor.cropToSelection() && editor.cropped(), "Could not crop the FDU source selection");
+    const auto crop = viewport.frame(0, 100, 100).crop;
+    viewport.setFduTime(.25);
+    observe();
+    require(crop && *crop == orbelio::GaussianCrop{0} && crop == viewport.frame(0, 100, 100).crop,
+            "FDU crop did not preserve source IDs over Seek");
+    editor.undo();
+    require(!viewport.frame(0, 100, 100).crop, "FDU crop could not be undone after Seek");
 }
 
 void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
@@ -219,7 +230,8 @@ void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
                     !editor.model->gaussianEditsDirty(),
                 "Static edits did not save");
         editor.loadReady(manifest);
-        editor.viewport.setTransforms(1., move);
+        editor.viewport.setEdits(
+            1., {move, std::make_shared<orbelio::GaussianCrop>(orbelio::GaussianCrop{14, 55})});
         require(editor.model->saveGaussianEditDocument(), "PLY frame edit did not save");
     }
     {
@@ -235,6 +247,9 @@ void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
         require(!reopened.viewport.frame(0, 100, 100).transforms && reopened.viewport.transforms(1.) &&
                     *reopened.viewport.transforms(1.) == *move,
                 "The saved PLY edit applied to the wrong frame");
+        require(!reopened.viewport.frame(0, 100, 100).crop && reopened.viewport.edits(1.).crop &&
+                    *reopened.viewport.edits(1.).crop == orbelio::GaussianCrop{14, 55},
+                "The saved crop did not preserve PLY frame identity");
     }
     QFile replaced(second);
     require(replaced.open(QIODevice::Append) && replaced.write("\n") == 1, "Could not replace edited source");
