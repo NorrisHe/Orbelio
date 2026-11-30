@@ -21,6 +21,11 @@ public:
         edits_ = std::move(document);
     }
 
+    void setPreviewTransforms(std::shared_ptr<const GaussianTransforms> preview) {
+        previewTransforms_ = std::move(preview);
+        previewVersion_ = sceneVersion_;
+    }
+
     std::optional<double> editScope() const { return fdu4d_ ? std::nullopt : sequenceTime_; }
 
     std::shared_ptr<const GaussianTransforms> transforms(std::optional<double> scope) const {
@@ -163,7 +168,9 @@ public:
                 .width = std::max(1u, width),
                 .height = std::max(1u, height),
                 .renderSettings = renderSettings_,
-                .transforms = transforms(editScope())};
+                .transforms = previewTransforms_ && previewVersion_ == sceneVersion_
+                                  ? previewTransforms_
+                                  : transforms(editScope())};
     }
 
 private:
@@ -178,5 +185,7 @@ private:
     std::optional<double> sequenceTime_;
     RenderSettings renderSettings_;
     std::shared_ptr<const GaussianEditDocument> edits_;
+    std::shared_ptr<const GaussianTransforms> previewTransforms_;
+    std::uint64_t previewVersion_ = 0;
 };
 }

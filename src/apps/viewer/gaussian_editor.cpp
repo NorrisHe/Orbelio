@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <utility>
 
 namespace orbelio {
 namespace {
@@ -14,6 +15,19 @@ constexpr std::size_t historyPointLimit = 4 * maximumSelection;
 constexpr int replaceSelection = 0;
 constexpr int extendSelection = 1;
 constexpr int reduceSelection = 2;
+constexpr int moveHandle = 0;
+constexpr int rotateHandle = 1;
+constexpr int scaleHandle = 2;
+
+bool finitePoint(QPointF point) { return std::isfinite(point.x()) && std::isfinite(point.y()); }
+
+GaussianTransform aroundPoint(GaussianTransform delta, const std::array<float, 3>& center) {
+    const auto moved = delta.vector(center);
+    for (std::size_t axis = 0; axis < moved.size(); ++axis) {
+        delta.offset[axis] = center[axis] - moved[axis];
+    }
+    return delta;
+}
 }
 
 GaussianEditor::GaussianEditor(ViewportState& viewport, IExecutor& worker, IExecutor& completions)
@@ -32,10 +46,13 @@ void GaussianEditor::cancelPending() {
 }
 
 void GaussianEditor::clear() {
+    cancelDrag();
     cancelPending();
     plyFrameTime_.reset();
     selected_.clear();
     markers_.clear();
+    centroid_.reset();
+    pivot_ = {-1, -1};
     error_.clear();
     Q_EMIT changed();
 }
@@ -71,7 +88,7 @@ bool GaussianEditor::scale(double factor) {
 }
 
 bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCentroid) {
-    if (!selectionIsCurrent() || !delta.valid() || delta == GaussianTransform{}) {
+    if (drag_ || !selectionIsCurrent() || !delta.valid() || delta == GaussianTransform{}) {
         return false;
     }
     if (aroundCentroid) {
@@ -79,12 +96,15 @@ bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCent
         if (!center) {
             return false;
         }
-        const auto moved = delta.vector(*center);
-        for (std::size_t axis = 0; axis < moved.size(); ++axis) {
-            delta.offset[axis] = (*center)[axis] - moved[axis];
-        }
+        delta = aroundPoint(delta, *center);
     }
     const auto before = viewport_.transforms(plyFrameTime_);
+    return commitTransform(before, transformed(before, delta));
+}
+
+std::shared_ptr<const GaussianTransforms> GaussianEditor::transformed(
+    const std::shared_ptr<const GaussianTransforms>& before,
+    const GaussianTransform& delta) {
     auto after =
         before ? std::make_shared<GaussianTransforms>(*before) : std::make_shared<GaussianTransforms>();
     for (const auto id : selected_) {
@@ -98,7 +118,7 @@ bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCent
         }
         edit.logScale += delta.logScale;
         if (!edit.valid()) {
-            return false;
+            return {};
         }
         if (edit == GaussianTransform{}) {
             after->erase(id);
@@ -115,6 +135,14 @@ bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCent
     if (documentPointCount > gaussianEditPointLimit) {
         error_ = QStringLiteral("编辑超出预算");
         Q_EMIT changed();
+        return {};
+    }
+    return after;
+}
+
+bool GaussianEditor::commitTransform(std::shared_ptr<const GaussianTransforms> before,
+                                     std::shared_ptr<const GaussianTransforms> after) {
+    if (!after) {
         return false;
     }
     undo_.push_back({plyFrameTime_, before, after});
@@ -136,6 +164,7 @@ bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCent
 }
 
 void GaussianEditor::undo() {
+    cancelDrag();
     if (undo_.empty()) {
         return;
     }
@@ -147,6 +176,7 @@ void GaussianEditor::undo() {
 }
 
 void GaussianEditor::redo() {
+    cancelDrag();
     if (redo_.empty()) {
         return;
     }
@@ -157,12 +187,124 @@ void GaussianEditor::redo() {
     publish();
 }
 
+bool GaussianEditor::beginDrag(int kind, QPointF location) {
+    if (drag_ || !selectionIsCurrent() || kind < moveHandle || kind > scaleHandle || !finitePoint(location)) {
+        return false;
+    }
+    const auto state = frame();
+    const auto center = gaussianSelectionCentroid(state, selected_);
+    const auto anchor = center ? gaussianViewportPosition(state, *center) : std::nullopt;
+    if (!anchor) {
+        return false;
+    }
+    const auto offset = location - QPointF((*anchor)[0], (*anchor)[1]);
+    if (kind != moveHandle && std::hypot(offset.x() * width_, offset.y() * height_) < 1.) {
+        return false;
+    }
+    drag_ = Drag{.kind = kind,
+                 .sceneVersion = state.sceneVersion,
+                 .start = location,
+                 .anchor = {(*anchor)[0], (*anchor)[1]},
+                 .camera = cameraView(state.camera, state.width, state.height),
+                 .width = state.width,
+                 .height = state.height,
+                 .centroid = *center,
+                 .before = viewport_.transforms(plyFrameTime_),
+                 .after = {},
+                 .delta = {}};
+    Q_EMIT changed();
+    return true;
+}
+
+void GaussianEditor::updateDrag(QPointF location) {
+    if (!drag_) {
+        return;
+    }
+    if (drag_->sceneVersion != viewport_.sceneVersion() || !finitePoint(location)) {
+        cancelDrag();
+        return;
+    }
+    const auto& drag = *drag_;
+    const auto pixels = [&drag](QPointF point) {
+        return QPointF(point.x() * drag.width, point.y() * drag.height);
+    };
+    GaussianTransform delta;
+    if (drag.kind == moveHandle) {
+        const auto& camera = drag.camera;
+        float depth = 1;
+        if (camera.projection == CameraProjection::Perspective) {
+            depth = 0;
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                depth += (drag.centroid[axis] - camera.eye[axis]) * camera.forward[axis];
+            }
+        }
+        const auto movement = pixels(location - drag.start);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            delta.offset[axis] = depth * float(movement.x() / camera.intrinsics[0] * camera.right[axis] +
+                                               movement.y() / camera.intrinsics[1] * camera.down[axis]);
+        }
+    } else {
+        const auto a = pixels(drag.start - drag.anchor);
+        const auto b = pixels(location - drag.anchor);
+        if (drag.kind == rotateHandle) {
+            const auto [x, y, z] = drag.camera.forward;
+            const auto angle = std::atan2(a.x() * b.y() - a.y() * b.x(), QPointF::dotProduct(a, b));
+            const auto rotation =
+                QQuaternion::fromAxisAndAngle(x, y, z, float(angle * 180. / std::acos(-1.)));
+            delta.rotation = {rotation.scalar(), rotation.x(), rotation.y(), rotation.z()};
+        } else {
+            const auto ratio = std::hypot(b.x(), b.y()) / std::hypot(a.x(), a.y());
+            delta.logScale = float(std::log(std::clamp(ratio, 1. / 32., 32.)));
+        }
+        delta = aroundPoint(delta, drag.centroid);
+    }
+    if (delta == drag.delta) {
+        return;
+    }
+    auto next = delta == GaussianTransform{} ? nullptr : transformed(drag.before, delta);
+    if (!delta.valid() || (!next && delta != GaussianTransform{})) {
+        cancelDrag();
+        return;
+    }
+    drag_->delta = delta;
+    drag_->after = next;
+    viewport_.setPreviewTransforms(std::move(next));
+    updateMarkers();
+    Q_EMIT changed();
+    Q_EMIT renderRequested();
+}
+
+void GaussianEditor::finishDrag(QPointF location) {
+    updateDrag(location);
+    if (!drag_) {
+        return;
+    }
+    auto drag = std::exchange(drag_, std::nullopt);
+    viewport_.setPreviewTransforms({});
+    if (!commitTransform(std::move(drag->before), std::move(drag->after))) {
+        updateMarkers();
+        Q_EMIT changed();
+        Q_EMIT renderRequested();
+    }
+}
+
+void GaussianEditor::cancelDrag() {
+    if (drag_) {
+        drag_.reset();
+        viewport_.setPreviewTransforms({});
+        updateMarkers();
+        Q_EMIT changed();
+        Q_EMIT renderRequested();
+    }
+}
+
 void GaussianEditor::publish() {
     cancelPending();
     error_.clear();
     if (viewport_.editScope() != plyFrameTime_) {
         clear();
     } else {
+        updateCentroid();
         updateMarkers();
         Q_EMIT changed();
     }
@@ -177,19 +319,27 @@ void GaussianEditor::observeFrame(const FrameStats& stats) {
     if (content.scene && content.sequenceTime && plyFrameTime_ && content.sequenceTime != plyFrameTime_) {
         clear();
     }
+    if (drag_ && (drag_->sceneVersion != viewport_.sceneVersion() || drag_->width != stats.viewportWidth ||
+                  drag_->height != stats.viewportHeight)) {
+        cancelDrag();
+    }
     width_ = stats.viewportWidth;
     height_ = stats.viewportHeight;
     if (!selected_.empty()) {
         const auto previous = markers_;
+        const auto previousPivot = pivot_;
+        if (centroidVersion_ != stats.sceneVersion) {
+            updateCentroid();
+        }
         updateMarkers();
-        if (markers_ != previous) {
+        if (markers_ != previous || pivot_ != previousPivot) {
             Q_EMIT changed();
         }
     }
 }
 
 void GaussianEditor::select(QPointF first, QPointF last, int change, double clickRadius) {
-    if (!viewport_.hasScene() || !width_ || !height_ || change < replaceSelection ||
+    if (drag_ || !viewport_.hasScene() || !width_ || !height_ || change < replaceSelection ||
         change > reduceSelection || !std::isfinite(first.x()) || !std::isfinite(first.y()) ||
         !std::isfinite(last.x()) || !std::isfinite(last.y()) || !std::isfinite(clickRadius)) {
         return;
@@ -270,14 +420,26 @@ void GaussianEditor::finish(std::uint64_t request, GaussianSelection result, int
          !applySelection(std::move(result.sourceIndices), change))) {
         error_ = QStringLiteral("选区超出预算，请缩小范围");
     }
+    updateCentroid();
     updateMarkers();
     Q_EMIT changed();
 }
 
 void GaussianEditor::updateMarkers() {
     markers_.clear();
-    for (const auto& point : gaussianSelectionMarkers(frame(), selected_, maximumMarkers)) {
+    const auto state = frame();
+    for (const auto& point : gaussianSelectionMarkers(state, selected_, maximumMarkers)) {
         markers_.append(QPointF(point[0], point[1]));
     }
+    const auto pivot =
+        centroid_ ? gaussianViewportPosition(state, drag_ ? drag_->delta.point(*centroid_) : *centroid_)
+                  : std::nullopt;
+    pivot_ = pivot ? QPointF((*pivot)[0], (*pivot)[1]) : QPointF(-1, -1);
+}
+
+void GaussianEditor::updateCentroid() {
+    const auto state = frame();
+    centroidVersion_ = state.sceneVersion;
+    centroid_ = gaussianSelectionCentroid(state, selected_);
 }
 }

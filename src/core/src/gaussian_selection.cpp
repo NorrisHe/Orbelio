@@ -189,4 +189,13 @@ std::optional<std::array<float, 3>> gaussianSelectionCentroid(const FrameState& 
                        std::array{float(sum[0] / count), float(sum[1] / count), float(sum[2] / count)})
                  : std::nullopt;
 }
+
+std::optional<std::array<float, 2>> gaussianViewportPosition(const FrameState& frame,
+                                                             std::array<float, 3> point) {
+    if (const auto pixel = projectCenter(point, cameraView(frame.camera, frame.width, frame.height));
+        pixel && inViewport(*pixel, frame)) {
+        return std::array{float((*pixel)[0] / frame.width), float((*pixel)[1] / frame.height)};
+    }
+    return {};
+}
 }

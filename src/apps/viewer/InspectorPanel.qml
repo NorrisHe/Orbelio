@@ -84,7 +84,7 @@ ColumnLayout {
             objectName: "applyGaussianTranslationButton"
             text: ["应用平移", "应用旋转", "应用缩放"][transformMode.currentIndex]
             enabled: appModel.loadState === "Ready" && (editor.gaussianSelection?.count ?? 0) > 0
-                     && !(editor.gaussianSelection?.busy ?? false)
+                     && !(editor.gaussianSelection?.busy ?? false) && !(editor.gaussianSelection?.dragging ?? false)
             onClicked: {
                 const fields = [translationFields.itemAt(0), translationFields.itemAt(1), translationFields.itemAt(2)]
                 const values = fields.map(field => Number(field.text))
@@ -100,6 +100,7 @@ ColumnLayout {
             objectName: "saveGaussianEditsButton"
             text: "保存编辑"
             enabled: appModel.loadState === "Ready" && (appModel.gaussianEditsDirty ?? false)
+                     && !(editor.gaussianSelection?.dragging ?? false)
             onClicked: appModel.saveGaussianEditDocument()
         }
         Text {

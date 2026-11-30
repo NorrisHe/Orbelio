@@ -68,7 +68,12 @@ Rectangle {
 
     Connections {
         target: root.Window.window
-        function onActiveChanged() { if (!root.Window.window.active) root.clearMovement() }
+        function onActiveChanged() {
+            if (!root.Window.window.active) {
+                root.clearMovement()
+                root.gaussianSelection?.cancelDrag()
+            }
+        }
     }
     Connections {
         target: viewportBridge
@@ -171,6 +176,11 @@ Rectangle {
         onActiveFocusChanged: if (!activeFocus) root.clearMovement()
         Keys.onReleased: event => root.movementKey(event, false)
         Keys.onPressed: event => {
+            if (root.gaussianSelection?.dragging) {
+                if (event.key === Qt.Key_Escape) root.gaussianSelection.cancelDrag()
+                event.accepted = true
+                return
+            }
             if (root.movementKey(event, true)) return
             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
             if (event.isAutoRepeat) { event.accepted = true; return }
@@ -195,6 +205,7 @@ Rectangle {
             property bool panning: false
             onPressed: mouse => {
                 viewport.forceActiveFocus()
+                if (root.gaussianSelection?.dragging) return
                 root.autoOrbit = false
                 lastPosition = Qt.point(mouse.x, mouse.y)
                 panning = mouse.button === Qt.MiddleButton
@@ -202,7 +213,7 @@ Rectangle {
                     || (mouse.button === Qt.LeftButton && (mouse.modifiers & Qt.ShiftModifier) !== 0)
             }
             onPositionChanged: mouse => {
-                if (!pressed) return
+                if (!pressed || root.gaussianSelection?.dragging) return
                 const dx = mouse.x - lastPosition.x
                 const dy = mouse.y - lastPosition.y
                 lastPosition = Qt.point(mouse.x, mouse.y)
@@ -213,6 +224,10 @@ Rectangle {
             }
             onDoubleClicked: root.fitCamera()
             onWheel: wheel => {
+                if (root.gaussianSelection?.dragging) {
+                    wheel.accepted = true
+                    return
+                }
                 viewport.forceActiveFocus()
                 root.autoOrbit = false
                 const delta = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y
@@ -263,6 +278,88 @@ Rectangle {
                 width: Math.abs(selectionInput.end.x - selectionInput.start.x)
                 height: Math.abs(selectionInput.end.y - selectionInput.start.y)
                 color: "#28eabf69"; border.color: "#eabf69"
+            }
+        }
+        Item {
+            id: editHandles
+            readonly property var editor: root.gaussianSelection
+            readonly property point pivot: editor?.pivot ?? Qt.point(-1, -1)
+            visible: root.selectionMode && appModel.loadState === "Ready" && !(editor?.busy ?? false)
+                     && !appModel.timeline.playing && !appModel.timeline.busy
+                     && ((editor?.dragging ?? false) || (pivot.x >= 0 && pivot.y >= 0))
+            x: pivot.x * viewport.width
+            y: pivot.y * viewport.height
+            onVisibleChanged: if (!visible) editor?.cancelDrag()
+            Rectangle {
+                x: -28; y: -28; width: 56; height: 56; radius: 28
+                color: "transparent"; border.color: "#9deabf69"
+            }
+            Repeater {
+                model: [
+                    { name: "moveGaussianHandle", label: "平移选区", glyph: "✥", x: 0, y: 0 },
+                    { name: "rotateGaussianHandle", label: "旋转选区", glyph: "↻", x: 0, y: -28 },
+                    { name: "scaleGaussianHandle", label: "缩放选区", glyph: "↗", x: 20, y: 20 }
+                ]
+                MouseArea {
+                    id: handle
+                    required property int index
+                    required property var modelData
+                    objectName: modelData.name
+                    width: 23; height: 23
+                    x: modelData.x - width / 2
+                    y: modelData.y - height / 2
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton
+                    preventStealing: true
+                    cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                    Accessible.name: modelData.label
+                    Accessible.role: Accessible.Button
+                    property point nextPosition
+                    property bool pendingMove: false
+                    function position(mouse) {
+                        const point = mapToItem(viewport, mouse.x, mouse.y)
+                        return Qt.point(point.x / viewport.width, point.y / viewport.height)
+                    }
+                    onPressed: mouse => {
+                        viewport.forceActiveFocus()
+                        root.clearMovement()
+                        root.autoOrbit = false
+                        mouse.accepted = editHandles.editor.beginDrag(index, position(mouse))
+                    }
+                    onPositionChanged: mouse => {
+                        if (!pressed || !editHandles.editor.dragging) return
+                        nextPosition = position(mouse)
+                        pendingMove = true
+                    }
+                    onReleased: mouse => {
+                        pendingMove = false
+                        editHandles.editor.finishDrag(position(mouse))
+                    }
+                    onCanceled: {
+                        pendingMove = false
+                        editHandles.editor.cancelDrag()
+                    }
+                    Timer {
+                        interval: 32
+                        running: handle.pendingMove
+                        onTriggered: {
+                            handle.pendingMove = false
+                            editHandles.editor.updateDrag(handle.nextPosition)
+                        }
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: handle.pressed || handle.containsMouse ? "#eabf69" : "#172430"
+                        border.color: "#eabf69"
+                        Text {
+                            anchors.centerIn: parent
+                            text: handle.modelData.glyph
+                            color: handle.pressed || handle.containsMouse ? "#172430" : "#f3ce86"
+                            font.pixelSize: 16
+                        }
+                    }
+                }
             }
         }
     }

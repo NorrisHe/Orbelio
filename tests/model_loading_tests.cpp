@@ -162,6 +162,20 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     const auto moved = orbelio::gaussianSelectionCentroid(viewport.frame(0, 100, 100), ids);
     require(moved && std::abs((*moved)[0] - .5) < 1e-5 && std::abs((*moved)[1] - .5) < 1e-5,
             "FDU source motion did not rotate and scale around the evaluated selection centroid");
+    observe();
+    const auto committed = viewport.transforms(std::nullopt);
+    const auto gestureStart = editor.pivot();
+    const auto gestureEnd = gestureStart + QPointF(.1, 0);
+    require(editor.beginDrag(0, gestureStart), "Could not start an FDU translation handle");
+    editor.updateDrag(gestureEnd);
+    require(viewport.frame(0, 100, 100).transforms != committed &&
+                viewport.transforms(std::nullopt) == committed,
+            "Drag preview changed the committed FDU edit document");
+    viewport.setFduTime(.25);
+    require(viewport.frame(0, 100, 100).transforms == committed, "Preview leaked into a different FDU time");
+    editor.finishDrag(gestureEnd);
+    require(!editor.dragging() && viewport.transforms(std::nullopt) == committed,
+            "FDU seek allowed a stale gesture to commit");
 }
 
 void gaussianEditsSaveAndReopenWithTheirSourceFrames() {

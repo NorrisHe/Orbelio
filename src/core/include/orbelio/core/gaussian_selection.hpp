@@ -34,4 +34,6 @@ std::vector<std::array<float, 2>> gaussianSelectionMarkers(const FrameState& fra
 std::optional<std::array<float, 3>> gaussianSelectionCentroid(
     const FrameState& frame,
     std::span<const std::size_t> sortedSourceIndices);
+std::optional<std::array<float, 2>> gaussianViewportPosition(const FrameState& frame,
+                                                             std::array<float, 3> point);
 }
