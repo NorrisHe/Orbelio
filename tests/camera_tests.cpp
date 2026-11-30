@@ -1,4 +1,5 @@
 #include <orbelio/core/viewport_state.hpp>
+#include <orbelio/core/gaussian_selection.hpp>
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -302,6 +303,60 @@ void invalidProjectionIsRejected() {
         require(rejected, "Camera accepted invalid projection parameters");
     }
 }
+
+void gaussianCenterSelectionKeepsOccludedSourceIds() {
+    auto scene = std::make_shared<orbelio::StaticScene>();
+    scene->positions = {0, 0, 1, 0, 0, -1, 0, 0, 4, 0, 0, 0};
+    scene->opacityLogits = {1, 1, 1, -200};
+    scene->sourceGaussians = 20;
+    orbelio::FrameState frame{};
+    frame.scene = std::move(scene);
+    frame.width = 100;
+    frame.height = 100;
+    frame.camera.pitchDegrees = 0;
+    frame.camera.distance = 3;
+    const orbelio::SelectionRectangle box{{51, 51}, {49, 49}};
+    const auto found = orbelio::selectGaussianCenters(frame, box, 4);
+    require(found.status == orbelio::SelectionStatus::Complete &&
+                found.sourceIndices == std::vector{0uz, 5uz},
+            "Center selection dropped an occluded point, used sampled array positions, or included a culled "
+            "point");
+    const auto limited = orbelio::selectGaussianCenters(frame, box, 1);
+    require(limited.status == orbelio::SelectionStatus::LimitExceeded && limited.sourceIndices.empty(),
+            "Selection returned a partially applied result at the budget limit");
+    std::stop_source stop;
+    stop.request_stop();
+    require(orbelio::selectGaussianCenters(frame, box, 4, stop.get_token()).status ==
+                orbelio::SelectionStatus::Cancelled,
+            "Selection ignored cancellation");
+}
+
+void gaussianSelectionUsesFduTimeAndSourcePages() {
+    auto scene = std::make_shared<orbelio::Fdu4dScene>();
+    scene->spatial.positions = {0, 0, 0, 0, 0, 0};
+    scene->spatial.opacityLogits = {1, 1};
+    scene->times = {0, 50};
+    scene->variances = {1, 1};
+    scene->velocities = {1, 0, 0, 0, 0, 0};
+    scene->pageSource = std::make_shared<orbelio::FduPageSource>();
+    scene->sourcePages = {3};
+    orbelio::FrameState frame{};
+    frame.fdu4d = std::move(scene);
+    frame.width = 100;
+    frame.height = 100;
+    frame.camera.pitchDegrees = 0;
+    frame.camera.projection = orbelio::CameraProjection::Orthographic;
+    frame.camera.orthographicSpan = 2;
+    const orbelio::SelectionRectangle center{{49, 49}, {51, 51}};
+    const orbelio::SelectionRectangle moved{{24, 49}, {26, 51}};
+    const auto initial = orbelio::selectGaussianCenters(frame, center, 4);
+    frame.timestampSeconds = .5;
+    const auto later = orbelio::selectGaussianCenters(frame, moved, 4);
+    require(initial.sourceIndices == std::vector{3 * orbelio::FduPageSource::pageGaussians} &&
+                later.sourceIndices == initial.sourceIndices &&
+                orbelio::selectGaussianCenters(frame, center, 4).sourceIndices.empty(),
+            "FDU center selection lost source identity or ignored conditioned coordinates");
+}
 }
 
 int main() {
@@ -316,6 +371,8 @@ int main() {
         calibratedProjectionAndOrthographicControls();
         rigidCameraMatricesRoundTrip();
         invalidProjectionIsRejected();
+        gaussianCenterSelectionKeepsOccludedSourceIds();
+        gaussianSelectionUsesFduTimeAndSourcePages();
         std::cout << "Camera framing, gestures, limits, DPI and snapshot isolation: PASS\n";
         return 0;
     } catch (const std::exception& error) {

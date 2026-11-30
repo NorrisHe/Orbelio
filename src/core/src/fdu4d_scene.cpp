@@ -93,37 +93,45 @@ double Fdu4dScene::advance(double time, double delta, bool loop) const {
     return remainder >= endTime - time ? startTime + (remainder - (endTime - time)) : time + remainder;
 }
 
+std::optional<std::array<float, 3>> visibleFduCenter(const Fdu4dScene& scene,
+                                                     std::size_t point,
+                                                     double time) {
+    constexpr double alphaCutoff = .5 / 255.;
+    const auto dt = time - scene.times[point];
+    const auto weight = std::exp(-.5 * dt * dt / scene.variances[point]);
+    if (weight <= temporalCullWeight ||
+        weight / (1. + std::exp(-double(scene.spatial.opacityLogits[point]))) < alphaCutoff) {
+        return {};
+    }
+    std::array<float, 3> center{};
+    for (std::size_t axis = 0; axis < center.size(); ++axis) {
+        const auto index = point * center.size() + axis;
+        center[axis] = float(scene.spatial.positions[index] + scene.velocities[index] * dt);
+    }
+    return std::ranges::all_of(center, [](float v) { return std::isfinite(v); }) ? std::optional(center)
+                                                                                 : std::nullopt;
+}
+
 std::optional<CenterBounds> fduVisibleCenterBounds(const Fdu4dScene& scene,
                                                    double time,
                                                    std::stop_token stop) {
     constexpr auto checkStopEvery = 4096uz;
-    constexpr double alphaCutoff = .5 / 255.;
     std::optional<CenterBounds> bounds;
     time = scene.clampTime(time);
     for (std::size_t point = 0; point < scene.count(); ++point) {
         if (point % checkStopEvery == 0 && stop.stop_requested()) {
             return {};
         }
-        const auto dt = time - scene.times[point];
-        const auto weight = std::exp(-.5 * dt * dt / scene.variances[point]);
-        if (weight <= temporalCullWeight ||
-            weight / (1. + std::exp(-double(scene.spatial.opacityLogits[point]))) < alphaCutoff) {
-            continue;
-        }
-        std::array<float, 3> center{};
-        for (std::size_t axis = 0; axis < center.size(); ++axis) {
-            const auto index = point * center.size() + axis;
-            center[axis] = float(scene.spatial.positions[index] + scene.velocities[index] * dt);
-        }
-        if (!std::ranges::all_of(center, [](float v) { return std::isfinite(v); })) {
+        const auto center = visibleFduCenter(scene, point, time);
+        if (!center) {
             continue;
         }
         if (!bounds) {
-            bounds = CenterBounds{center, center};
+            bounds = CenterBounds{*center, *center};
         }
-        for (std::size_t axis = 0; axis < center.size(); ++axis) {
-            bounds->minimum[axis] = std::min(bounds->minimum[axis], center[axis]);
-            bounds->maximum[axis] = std::max(bounds->maximum[axis], center[axis]);
+        for (std::size_t axis = 0; axis < center->size(); ++axis) {
+            bounds->minimum[axis] = std::min(bounds->minimum[axis], (*center)[axis]);
+            bounds->maximum[axis] = std::max(bounds->maximum[axis], (*center)[axis]);
         }
     }
     return bounds;
