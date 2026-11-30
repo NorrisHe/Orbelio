@@ -19,17 +19,22 @@ std::optional<std::array<float, 3>> centerAt(const FrameState& frame,
                                              const StaticScene& scene,
                                              std::size_t index) {
     const auto x = index * 3;
-    std::optional<std::array<float, 3>> center;
-    if (frame.fdu4d) {
-        center = visibleFduCenter(*frame.fdu4d, index, frame.timestampSeconds);
-    } else if (1 / (1 + std::exp(-double(scene.opacityLogits[index]))) >= alphaCutoff) {
-        center = std::array{scene.positions[x], scene.positions[x + 1], scene.positions[x + 2]};
-    }
-    if (center && frame.transforms) {
+    const GaussianTransform* edit = nullptr;
+    if (frame.transforms) {
         const auto it = frame.transforms->find(sourceIndex(frame, scene, index));
         if (it != frame.transforms->end()) {
-            center = it->second.point(*center);
+            edit = &it->second;
         }
+    }
+    const auto opacity = edit ? edit->opacityLogit(scene.opacityLogits[index]) : scene.opacityLogits[index];
+    std::optional<std::array<float, 3>> center;
+    if (frame.fdu4d) {
+        center = visibleFduCenter(*frame.fdu4d, index, frame.timestampSeconds, opacity);
+    } else if (1 / (1 + std::exp(-double(opacity))) >= alphaCutoff) {
+        center = std::array{scene.positions[x], scene.positions[x + 1], scene.positions[x + 2]};
+    }
+    if (center && edit) {
+        center = edit->point(*center);
     }
     return center;
 }

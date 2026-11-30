@@ -95,12 +95,14 @@ double Fdu4dScene::advance(double time, double delta, bool loop) const {
 
 std::optional<std::array<float, 3>> visibleFduCenter(const Fdu4dScene& scene,
                                                      std::size_t point,
-                                                     double time) {
+                                                     double time,
+                                                     std::optional<float> opacityLogit) {
     constexpr double alphaCutoff = .5 / 255.;
     const auto dt = time - scene.times[point];
     const auto weight = std::exp(-.5 * dt * dt / scene.variances[point]);
     if (weight <= temporalCullWeight ||
-        weight / (1. + std::exp(-double(scene.spatial.opacityLogits[point]))) < alphaCutoff) {
+        weight / (1. + std::exp(-double(opacityLogit.value_or(scene.spatial.opacityLogits[point])))) <
+            alphaCutoff) {
         return {};
     }
     std::array<float, 3> center{};

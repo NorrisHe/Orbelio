@@ -7,6 +7,10 @@ ColumnLayout {
     required property var editor
     readonly property var info: appModel.inspector
     readonly property bool rangeEditable: appModel.attributeView === 1 || appModel.attributeView === 3
+    readonly property bool editReady: appModel.loadState === "Ready" &&
+                                     !(editor.gaussianSelection?.busy ?? false) &&
+                                     !(editor.gaussianSelection?.dragging ?? false)
+    readonly property bool selectionEditable: editReady && (editor.gaussianSelection?.count ?? 0) > 0
     property bool invalidRange: false
     spacing: 16
     objectName: "inspectorPanel"
@@ -55,7 +59,7 @@ ColumnLayout {
             id: transformMode
             objectName: "gaussianTransformMode"
             Layout.fillWidth: true
-            model: ["世界坐标平移", "绕选区中心旋转", "绕选区中心等比缩放"]
+            model: ["世界坐标平移", "绕选区中心旋转", "绕选区中心等比缩放", "不透明度"]
             Accessible.name: "选区变换"
             onActivated: {
                 for (let i = 0; i < translationFields.count; ++i)
@@ -73,8 +77,9 @@ ColumnLayout {
                     objectName: "gaussianTranslation" + modelData
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    visible: transformMode.currentIndex !== 2 || index === 0
-                    placeholderText: transformMode.currentIndex === 2 ? "倍率" :
+                    visible: transformMode.currentIndex < 2 || index === 0
+                    placeholderText: transformMode.currentIndex === 3 ? "不透明度 0–1" :
+                                     transformMode.currentIndex === 2 ? "倍率" :
                                      transformMode.currentIndex === 1 ? modelData + "°" : modelData
                     Accessible.name: placeholderText
                 }
@@ -82,18 +87,45 @@ ColumnLayout {
         }
         UiButton {
             objectName: "applyGaussianTranslationButton"
-            text: ["应用平移", "应用旋转", "应用缩放"][transformMode.currentIndex]
-            enabled: appModel.loadState === "Ready" && (editor.gaussianSelection?.count ?? 0) > 0
-                     && !(editor.gaussianSelection?.busy ?? false) && !(editor.gaussianSelection?.dragging ?? false)
+            text: ["应用平移", "应用旋转", "应用缩放", "应用不透明度"][transformMode.currentIndex]
+            enabled: panel.selectionEditable &&
+                     (transformMode.currentIndex !== 3 || (translationFields.itemAt(0)?.text.trim() ?? "") !== "")
             onClicked: {
                 const fields = [translationFields.itemAt(0), translationFields.itemAt(1), translationFields.itemAt(2)]
                 const values = fields.map(field => Number(field.text))
                 const selection = editor.gaussianSelection
-                const success = transformMode.currentIndex === 2 ? selection.scale(values[0]) :
+                const success = transformMode.currentIndex === 3 ? selection.setOpacity(values[0]) :
+                                transformMode.currentIndex === 2 ? selection.scale(values[0]) :
                                 transformMode.currentIndex === 1 ? selection.rotate(values[0], values[1], values[2]) :
                                 selection.translate(values[0], values[1], values[2])
                 if (success)
                     fields.forEach(field => field.clear())
+            }
+        }
+        UiButton {
+            visible: transformMode.currentIndex === 3
+            text: "恢复原始不透明度"
+            enabled: panel.selectionEditable
+            onClicked: editor.gaussianSelection.resetOpacity()
+        }
+        RowLayout {
+            UiButton {
+                objectName: "hideGaussianSelectionButton"
+                text: "隐藏"
+                enabled: panel.selectionEditable
+                onClicked: editor.gaussianSelection.hideSelection()
+            }
+            UiButton {
+                objectName: "deleteGaussianSelectionButton"
+                text: "删除"
+                enabled: panel.selectionEditable
+                onClicked: editor.gaussianSelection.deleteSelection()
+            }
+            UiButton {
+                objectName: "restoreGaussianVisibilityButton"
+                text: "恢复全部"
+                enabled: panel.editReady && (editor.gaussianSelection?.canRestoreVisibility ?? false)
+                onClicked: editor.gaussianSelection.restoreVisibility()
             }
         }
         UiButton {

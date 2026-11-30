@@ -233,6 +233,7 @@ void NativeSceneUpload::packPosition(std::byte* output,
     if (edit) {
         const auto moved = edit->point({position[0], position[1], position[2]});
         std::ranges::copy(moved, position.begin());
+        position[3] = edit->opacityLogit(position[3]);
     }
     std::memcpy(output, position.data(), positionBytes);
     if (temporal_.active()) {

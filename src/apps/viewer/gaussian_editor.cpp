@@ -87,6 +87,64 @@ bool GaussianEditor::scale(double factor) {
     return transformSelection({.logScale = float(std::log(factor))}, true);
 }
 
+bool GaussianEditor::setOpacity(double opacity) {
+    return opacity >= 0 && opacity <= 1 && changeOpacity(float(opacity));
+}
+
+bool GaussianEditor::resetOpacity() { return changeOpacity(std::nullopt); }
+
+bool GaussianEditor::changeOpacity(std::optional<float> opacity) {
+    if (drag_ || !selectionIsCurrent()) {
+        return false;
+    }
+    const auto before = viewport_.transforms(plyFrameTime_);
+    return commitTransform(before,
+                           revise(before, selected_, [opacity](auto& edit) { edit.opacity = opacity; }));
+}
+
+bool GaussianEditor::hideSelection() { return suppressSelection(GaussianVisibility::Hidden); }
+
+bool GaussianEditor::deleteSelection() { return suppressSelection(GaussianVisibility::Deleted); }
+
+bool GaussianEditor::suppressSelection(GaussianVisibility visibility) {
+    if (drag_ || !selectionIsCurrent()) {
+        return false;
+    }
+    const auto before = viewport_.transforms(plyFrameTime_);
+    return commitTransform(before, revise(before, selected_, [visibility](auto& edit) {
+                               if (edit.visibility != GaussianVisibility::Deleted) {
+                                   edit.visibility = visibility;
+                               }
+                           }));
+}
+
+bool GaussianEditor::canRestoreVisibility() const {
+    const auto edits = viewport_.transforms(viewport_.editScope());
+    return edits && std::ranges::any_of(*edits, [](const auto& entry) {
+               return entry.second.visibility != GaussianVisibility::Visible;
+           });
+}
+
+bool GaussianEditor::restoreVisibility() {
+    if (drag_ || busy()) {
+        return false;
+    }
+    const auto scope = viewport_.editScope();
+    const auto before = viewport_.transforms(scope);
+    if (!before) {
+        return false;
+    }
+    std::vector<std::size_t> suppressed;
+    for (const auto& [id, edit] : *before) {
+        if (edit.visibility != GaussianVisibility::Visible) {
+            suppressed.push_back(id);
+        }
+    }
+    return commitEdit(scope, before, revise(before, suppressed, [](auto& edit) {
+                          edit.visibility = GaussianVisibility::Visible;
+                      }));
+}
+
 bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCentroid) {
     if (drag_ || !selectionIsCurrent() || !delta.valid() || delta == GaussianTransform{}) {
         return false;
@@ -105,10 +163,7 @@ bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCent
 std::shared_ptr<const GaussianTransforms> GaussianEditor::transformed(
     const std::shared_ptr<const GaussianTransforms>& before,
     const GaussianTransform& delta) {
-    auto after =
-        before ? std::make_shared<GaussianTransforms>(*before) : std::make_shared<GaussianTransforms>();
-    for (const auto id : selected_) {
-        auto& edit = (*after)[id];
+    return revise(before, selected_, [&delta](auto& edit) {
         edit.offset = delta.point(edit.offset);
         if (delta.rotation != GaussianQuaternion{1, 0, 0, 0}) {
             edit.rotation = multiplyGaussianRotations(delta.rotation, edit.rotation);
@@ -117,6 +172,25 @@ std::shared_ptr<const GaussianTransforms> GaussianEditor::transformed(
             edit.rotation = {unit.scalar(), unit.x(), unit.y(), unit.z()};
         }
         edit.logScale += delta.logScale;
+    });
+}
+
+template <class Mutate>
+std::shared_ptr<const GaussianTransforms> GaussianEditor::revise(
+    const std::shared_ptr<const GaussianTransforms>& before,
+    std::span<const std::size_t> indices,
+    Mutate mutate) {
+    if (indices.empty()) {
+        return {};
+    }
+    auto after =
+        before ? std::make_shared<GaussianTransforms>(*before) : std::make_shared<GaussianTransforms>();
+    bool anyChanged = false;
+    for (const auto id : indices) {
+        auto& edit = (*after)[id];
+        const auto previous = edit;
+        mutate(edit);
+        anyChanged |= edit != previous;
         if (!edit.valid()) {
             return {};
         }
@@ -124,10 +198,13 @@ std::shared_ptr<const GaussianTransforms> GaussianEditor::transformed(
             after->erase(id);
         }
     }
+    if (!anyChanged) {
+        return {};
+    }
     auto documentPointCount = after->size();
     if (const auto document = viewport_.content().edits) {
         for (const auto& [scope, transforms] : *document) {
-            if (scope != plyFrameTime_) {
+            if (scope != viewport_.editScope()) {
                 documentPointCount += transforms->size();
             }
         }
@@ -142,10 +219,16 @@ std::shared_ptr<const GaussianTransforms> GaussianEditor::transformed(
 
 bool GaussianEditor::commitTransform(std::shared_ptr<const GaussianTransforms> before,
                                      std::shared_ptr<const GaussianTransforms> after) {
+    return commitEdit(plyFrameTime_, std::move(before), std::move(after));
+}
+
+bool GaussianEditor::commitEdit(std::optional<double> scope,
+                                std::shared_ptr<const GaussianTransforms> before,
+                                std::shared_ptr<const GaussianTransforms> after) {
     if (!after) {
         return false;
     }
-    undo_.push_back({plyFrameTime_, before, after});
+    undo_.push_back({scope, before, after});
     std::size_t historyPoints = 0;
     auto oldest = undo_.size();
     while (oldest && undo_.size() - oldest < historyLimit) {
@@ -158,7 +241,7 @@ bool GaussianEditor::commitTransform(std::shared_ptr<const GaussianTransforms> b
     }
     undo_.erase(undo_.begin(), undo_.begin() + std::ptrdiff_t(oldest));
     redo_.clear();
-    viewport_.setTransforms(plyFrameTime_, after);
+    viewport_.setTransforms(scope, after);
     publish();
     return true;
 }
@@ -316,6 +399,8 @@ void GaussianEditor::observeFrame(const FrameStats& stats) {
         return;
     }
     const auto content = viewport_.content();
+    const auto scope = viewport_.editScope();
+    const bool editScopeChanged = scope != std::exchange(observedEditScope_, scope);
     if (content.scene && content.sequenceTime && plyFrameTime_ && content.sequenceTime != plyFrameTime_) {
         clear();
     }
@@ -332,9 +417,11 @@ void GaussianEditor::observeFrame(const FrameStats& stats) {
             updateCentroid();
         }
         updateMarkers();
-        if (markers_ != previous || pivot_ != previousPivot) {
+        if (editScopeChanged || markers_ != previous || pivot_ != previousPivot) {
             Q_EMIT changed();
         }
+    } else if (editScopeChanged) {
+        Q_EMIT changed();
     }
 }
 

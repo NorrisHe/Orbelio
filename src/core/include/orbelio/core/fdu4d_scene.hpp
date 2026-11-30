@@ -57,7 +57,10 @@ struct Fdu4dScene {
 };
 
 StaticScene evaluateFdu4d(const Fdu4dScene& scene, double time, std::size_t maxGaussians = 0);
-std::optional<std::array<float, 3>> visibleFduCenter(const Fdu4dScene& scene, std::size_t point, double time);
+std::optional<std::array<float, 3>> visibleFduCenter(const Fdu4dScene& scene,
+                                                     std::size_t point,
+                                                     double time,
+                                                     std::optional<float> opacityLogit = std::nullopt);
 std::optional<CenterBounds> fduVisibleCenterBounds(const Fdu4dScene& scene,
                                                    double time,
                                                    std::stop_token stop = {});

@@ -18,6 +18,7 @@ class GaussianEditor final : public QObject {
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(QPointF pivot READ pivot NOTIFY changed)
     Q_PROPERTY(bool dragging READ dragging NOTIFY changed)
+    Q_PROPERTY(bool canRestoreVisibility READ canRestoreVisibility NOTIFY changed)
 public:
     GaussianEditor(ViewportState& viewport, IExecutor& worker, IExecutor& completions);
     ~GaussianEditor() override;
@@ -38,11 +39,18 @@ public:
 
     bool dragging() const { return drag_.has_value(); }
 
+    bool canRestoreVisibility() const;
+
     Q_INVOKABLE void select(QPointF first, QPointF last, int change, double clickRadius);
     Q_INVOKABLE void clear();
     Q_INVOKABLE bool translate(double x, double y, double z);
     Q_INVOKABLE bool rotate(double x, double y, double z);
     Q_INVOKABLE bool scale(double factor);
+    Q_INVOKABLE bool setOpacity(double opacity);
+    Q_INVOKABLE bool resetOpacity();
+    Q_INVOKABLE bool hideSelection();
+    Q_INVOKABLE bool deleteSelection();
+    Q_INVOKABLE bool restoreVisibility();
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE bool beginDrag(int kind, QPointF location);
@@ -64,11 +72,20 @@ private:
     FrameState frame() const;
     bool selectionIsCurrent() const;
     bool transformSelection(GaussianTransform delta, bool aroundCentroid);
+    bool changeOpacity(std::optional<float> opacity);
+    bool suppressSelection(GaussianVisibility visibility);
+    template <class Mutate>
+    std::shared_ptr<const GaussianTransforms> revise(const std::shared_ptr<const GaussianTransforms>& before,
+                                                     std::span<const std::size_t> indices,
+                                                     Mutate mutate);
     std::shared_ptr<const GaussianTransforms> transformed(
         const std::shared_ptr<const GaussianTransforms>& before,
         const GaussianTransform& delta);
     bool commitTransform(std::shared_ptr<const GaussianTransforms> before,
                          std::shared_ptr<const GaussianTransforms> after);
+    bool commitEdit(std::optional<double> scope,
+                    std::shared_ptr<const GaussianTransforms> before,
+                    std::shared_ptr<const GaussianTransforms> after);
     void updateCentroid();
 
     struct TransformChange {
@@ -99,6 +116,7 @@ private:
     std::optional<std::stop_source> pending_;
     std::uint64_t request_ = 0;
     std::optional<double> plyFrameTime_;
+    std::optional<double> observedEditScope_;
     std::vector<std::size_t> selected_;
     std::vector<TransformChange> undo_;
     std::vector<TransformChange> redo_;

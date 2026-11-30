@@ -176,6 +176,18 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     editor.finishDrag(gestureEnd);
     require(!editor.dragging() && viewport.transforms(std::nullopt) == committed,
             "FDU seek allowed a stale gesture to commit");
+    require(editor.setOpacity(.5) && editor.hideSelection() && editor.markers().empty() &&
+                editor.canRestoreVisibility(),
+            "FDU hide did not suppress the selected source");
+    viewport.setFduTime(.75);
+    observe();
+    require(editor.markers().empty() && editor.deleteSelection() &&
+                viewport.transforms(std::nullopt)->at(0).visibility == orbelio::GaussianVisibility::Deleted,
+            "FDU hidden or deleted source did not persist after Seek");
+    editor.clear();
+    require(editor.restoreVisibility() && viewport.transforms(std::nullopt)->at(0).opacity == .5f &&
+                orbelio::gaussianSelectionCentroid(viewport.frame(0, 100, 100), ids),
+            "Restoring deleted FDU geometry lost its opacity or source transform");
 }
 
 void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
@@ -193,7 +205,11 @@ void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
             "Could not write PLY sequence fixture");
     sequence.close();
     const auto move = std::make_shared<orbelio::GaussianTransforms>();
-    move->emplace(14, orbelio::GaussianTransform{.offset = {.25f, -.5f, .75f}, .logScale = .5f});
+    move->emplace(14,
+                  orbelio::GaussianTransform{.offset = {.25f, -.5f, .75f},
+                                             .logScale = .5f,
+                                             .opacity = .25f,
+                                             .visibility = orbelio::GaussianVisibility::Deleted});
     const auto originalSize = QFileInfo(first).size();
     {
         Fixture editor;

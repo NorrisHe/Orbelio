@@ -11,9 +11,9 @@
 namespace orbelio {
 namespace {
 constexpr quint32 magic = 0x4f524245;
-constexpr quint32 version = 2;
+constexpr quint32 version = 3;
 constexpr quint32 pointLimit = gaussianEditPointLimit;
-constexpr qint64 maximumFileBytes = 28 + 60 * qint64(pointLimit);
+constexpr qint64 maximumFileBytes = 28 + 66 * qint64(pointLimit);
 constexpr quint32 assetScope = std::numeric_limits<quint32>::max();
 
 struct FileStamp {
@@ -71,7 +71,7 @@ GaussianEditFile loadGaussianEdits(const QString& path,
     input >> fileMagic >> fileVersion;
     const auto source = readStamp(input);
     input >> groups;
-    if (fileMagic != magic || (fileVersion != 1 && fileVersion != version) || stamp(path) != source ||
+    if (fileMagic != magic || fileVersion < 1 || fileVersion > version || stamp(path) != source ||
         groups > pointLimit || groups > (sequence ? sequence->frames.size() : 1)) {
         return invalid;
     }
@@ -101,9 +101,22 @@ GaussianEditFile loadGaussianEdits(const QString& path,
             quint32 id = 0;
             GaussianTransform edit;
             input >> id >> edit.offset[0] >> edit.offset[1] >> edit.offset[2];
-            if (fileVersion == version) {
+            if (fileVersion >= 2) {
                 input >> edit.rotation[0] >> edit.rotation[1] >> edit.rotation[2] >> edit.rotation[3] >>
                     edit.logScale;
+            }
+            if (fileVersion >= 3) {
+                quint8 visibility = 0;
+                quint8 hasOpacity = 0;
+                float opacity = 0;
+                input >> visibility >> hasOpacity >> opacity;
+                if (hasOpacity > 1) {
+                    return invalid;
+                }
+                edit.visibility = GaussianVisibility(visibility);
+                if (hasOpacity) {
+                    edit.opacity = opacity;
+                }
             }
             if (input.status() != QDataStream::Ok || (!sequence && id >= sourceCount) ||
                 (!transforms->empty() && id <= transforms->rbegin()->first) || !edit.valid()) {
@@ -166,6 +179,8 @@ QString saveGaussianEdits(const QString& path,
                 output << quint32(id) << edit.offset[0] << edit.offset[1] << edit.offset[2]
                        << edit.rotation[0] << edit.rotation[1] << edit.rotation[2] << edit.rotation[3]
                        << edit.logScale;
+                output << quint8(edit.visibility) << quint8(edit.opacity.has_value())
+                       << edit.opacity.value_or(0.f);
             }
         }
     }

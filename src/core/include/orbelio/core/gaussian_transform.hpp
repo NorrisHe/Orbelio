@@ -2,9 +2,11 @@
 
 #include <array>
 #include <cmath>
+#include <optional>
 
 namespace orbelio {
 using GaussianQuaternion = std::array<float, 4>; // w, x, y, z
+enum class GaussianVisibility { Visible, Hidden, Deleted };
 
 inline GaussianQuaternion multiplyGaussianRotations(const GaussianQuaternion& a,
                                                     const GaussianQuaternion& b) {
@@ -18,8 +20,23 @@ struct GaussianTransform {
     std::array<float, 3> offset{};
     GaussianQuaternion rotation{1, 0, 0, 0};
     float logScale = 0;
+    std::optional<float> opacity = std::nullopt;
+    GaussianVisibility visibility = GaussianVisibility::Visible;
 
     bool operator==(const GaussianTransform&) const = default;
+
+    float opacityLogit(float original) const {
+        if (visibility != GaussianVisibility::Visible) {
+            return -100;
+        }
+        if (!opacity) {
+            return original;
+        }
+        if (*opacity == 0 || *opacity == 1) {
+            return *opacity == 0 ? -100 : 100;
+        }
+        return std::log(*opacity / (1 - *opacity));
+    }
 
     std::array<float, 3> vector(std::array<float, 3> value) const {
         if (rotation != GaussianQuaternion{1, 0, 0, 0}) {
@@ -50,7 +67,10 @@ struct GaussianTransform {
     bool valid() const {
         const auto [w, x, y, z] = rotation;
         return std::abs(w * w + x * x + y * y + z * z - 1) < .001f && std::abs(logScale) <= 20 &&
-               std::isfinite(offset[0]) && std::isfinite(offset[1]) && std::isfinite(offset[2]);
+               std::isfinite(offset[0]) && std::isfinite(offset[1]) && std::isfinite(offset[2]) &&
+               (!opacity || (*opacity >= 0 && *opacity <= 1)) &&
+               (visibility == GaussianVisibility::Visible || visibility == GaussianVisibility::Hidden ||
+                visibility == GaussianVisibility::Deleted);
     }
 };
 }
