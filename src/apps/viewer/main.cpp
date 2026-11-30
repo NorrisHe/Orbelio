@@ -265,9 +265,11 @@ void watchResources(orbelio::AppModel& model, const orbelio::VulkanHost& host, c
             const auto gpu = host.memorySample();
             const auto effective = budget.observe(effectiveGpuPreview(options, gpu, ram));
             if (effective != lastPreview) {
-                qInfo("GPU preview budget %zu bytes (%s)",
+                const auto state = model.sequencePlayer().error().isEmpty() ? model.loadState() : "Error";
+                qInfo("GPU preview budget %zu bytes (%s), model %s",
                       effective,
-                      effective < lastPreview ? "pressure" : "recovery");
+                      effective < lastPreview ? "pressure" : "recovery",
+                      qPrintable(state));
                 lastPreview = effective;
                 model.setGpuPreviewBytes(effective);
             }

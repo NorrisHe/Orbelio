@@ -6,6 +6,7 @@ namespace orbelio {
 struct FduPageSource {
     static constexpr std::size_t pageGaussians = 65'536;
     static constexpr std::size_t samplesPerPage = 256;
+    static constexpr double selectionIntervalSeconds = .25;
 
     struct Sample {
         float time;
@@ -19,8 +20,10 @@ struct FduPageSource {
     std::size_t fileBytes = 0;
     std::size_t pageLimit = 0;
     std::size_t gpuBytesPerPage = 0;
+    std::size_t maxDecodedBytesPerPage = 0;
     std::vector<Sample> samples;
 
+    static double selectionTime(double time);
     std::vector<std::size_t> pagesAt(double time, std::size_t gpuBudget = 0) const;
 };
 

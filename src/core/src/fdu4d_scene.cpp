@@ -8,7 +8,6 @@ namespace {
 constexpr double temporalCullWeight = .05;
 constexpr float culledOpacityLogit = -100.f;
 constexpr double sampleRoundingTolerance = 1e-9;
-constexpr double previewSelectionSeconds = .25;
 
 void evaluateGaussian(const Fdu4dScene& source, StaticScene& target, std::size_t index, double time) {
     const auto input = sampledGaussian(index, source.count(), target.count());
@@ -35,8 +34,12 @@ void evaluateGaussian(const Fdu4dScene& source, StaticScene& target, std::size_t
 }
 }
 
+double FduPageSource::selectionTime(double time) {
+    return std::floor(time / selectionIntervalSeconds) * selectionIntervalSeconds;
+}
+
 std::vector<std::size_t> FduPageSource::pagesAt(double time, std::size_t gpuBudget) const {
-    const auto selectionTime = std::floor(time / previewSelectionSeconds) * previewSelectionSeconds;
+    const auto selectedTime = selectionTime(time);
     const auto count = samples.size() / samplesPerPage;
     const auto limit = std::min({count, pageLimit, gpuBudget ? gpuBudget / gpuBytesPerPage : pageLimit});
     std::vector<std::pair<double, std::size_t>> ranked;
@@ -44,7 +47,7 @@ std::vector<std::size_t> FduPageSource::pagesAt(double time, std::size_t gpuBudg
     for (std::size_t page = 0; page < count; ++page) {
         double score = 0;
         for (const auto sample : std::span(samples).subspan(page * samplesPerPage, samplesPerPage)) {
-            const auto delta = selectionTime - sample.time;
+            const auto delta = selectedTime - sample.time;
             score += std::exp(-.5 * delta * delta / sample.variance);
         }
         const auto points = std::min(pageGaussians, sourceCount - page * pageGaussians);

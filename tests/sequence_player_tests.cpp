@@ -1,6 +1,9 @@
 #include <app_model.hpp>
+#include <asset_reader.hpp>
 #include "fdu_fixture.hpp"
 #include <QCoreApplication>
+#include <QDir>
+#include <QTemporaryFile>
 #include <deque>
 #include <map>
 #include <iostream>
@@ -65,6 +68,11 @@ class Reader final : public orbelio::IAssetReader {
 public:
     std::map<std::string, std::string> assets;
     std::string lastAsset;
+    std::string streamedAsset;
+
+    std::unique_ptr<orbelio::IAssetStream> openStream(std::string_view asset) override {
+        return asset == streamedAsset ? orbelio::QtAssetReader{}.openStream(asset) : nullptr;
+    }
 
     orbelio::BytePool::Lease read(std::string_view asset,
                                   orbelio::BytePool& pool,
@@ -548,6 +556,77 @@ void fduPreviewAdvancesAfterFirstVisibleFrame() {
             "Latest preview did not converge after pause");
 }
 
+orbelio::ModelLimits pagedFduLimits() {
+    orbelio::ModelLimits limits{};
+    limits.inputBytes = limits.mebibyte;
+    limits.decodedBytes = 6 * limits.mebibyte;
+    limits.residentBytes = 18 * limits.mebibyte;
+    limits.sequenceCacheBytes = limits.decodedBytes;
+    limits.gpuPreviewBytes = 5 * limits.mebibyte;
+    return limits;
+}
+
+void openPagedFdu(Fixture& fixture, QTemporaryFile& file) {
+    const auto bytes = fdu_fixture::pagedModel();
+    const auto size = qsizetype(bytes.size());
+    require(file.open() && file.write(bytes.data(), size) == size, "Could not write FDU playback fixture");
+    file.close();
+    fixture.reader.streamedAsset = file.fileName().toStdString();
+    fixture.model.setGpuPreviewBytes(fixture.loader.limits().gpuPreviewBytes);
+    fixture.model.loadModel(file.fileName());
+    fixture.read();
+    fixture.frame();
+    auto& player = fixture.model.sequencePlayer();
+    player.seek(.5);
+    fixture.frame();
+    require(player.active() && player.frameTime() == .5 && fixture.worker.tasks.empty(),
+            "Paged FDU fixture did not start within the first page selection");
+}
+
+void fduPlaybackReusesBoundedPrefetch() {
+    Fixture fixture(pagedFduLimits());
+    QTemporaryFile file(QDir::tempPath() + "/orbelio-prefetch-XXXXXX.fdu4d");
+    openPagedFdu(fixture, file);
+    auto& player = fixture.model.sequencePlayer();
+    player.setPlaying(true);
+    require(fixture.worker.tasks.size() == 1 && !player.busy(), "Speculative FDU IO marked playback busy");
+    player.advance(.125);
+    fixture.frame();
+    require(player.frameTime() == .625 && fixture.worker.tasks.size() == 1,
+            "Speculative FDU IO blocked the current resident page");
+    fixture.read();
+    const auto cached = player.discardableCacheBytes();
+    require(cached > 0 && cached <= fixture.loader.limits().sequenceCacheBytes,
+            "Speculative FDU pages were not charged to the cache budget");
+    player.advance(.125);
+    fixture.frame();
+    player.setPlaying(false);
+    const auto stats = player.statistics();
+    require(player.frameTime() == .75 && fixture.worker.tasks.empty() && !player.discardableCacheBytes() &&
+                stats["fduPrefetchHits"].toInt() == 1 && stats["fduPageRequests"].toInt() == 1 &&
+                fixture.viewport.content().fdu4d->sourcePages == std::vector{1uz},
+            "FDU playback missed the prefetched page or published it at the wrong time");
+}
+
+void fduPressureCancelsSpeculationAndKeepsForegroundReads() {
+    Fixture fixture(pagedFduLimits());
+    QTemporaryFile file(QDir::tempPath() + "/orbelio-trim-prefetch-XXXXXX.fdu4d");
+    openPagedFdu(fixture, file);
+    auto& player = fixture.model.sequencePlayer();
+    player.setPlaying(true);
+    fixture.model.trimMemory(0);
+    fixture.read();
+    require(player.statistics()["fduPrefetchCancellations"].toInt() == 1 && !player.discardableCacheBytes() &&
+                fixture.worker.tasks.empty(),
+            "Pressure retained or requeued speculative FDU pages");
+    player.seek(.75);
+    fixture.read();
+    fixture.frame();
+    require(player.frameTime() == .75 && player.error().isEmpty() &&
+                player.statistics()["fduPrefetchHits"].toInt() == 0,
+            "Cancelling a prefetch prevented a foreground seek");
+}
+
 void retryNotificationMayUnloadTheModel() {
     for (const bool dynamic : {false, true}) {
         Fixture fixture;
@@ -719,6 +798,8 @@ int main(int argc, char** argv) {
         activationPublishesOnlyCompleteStateAndRespectsUnload();
         fduPlaybackAndAcknowledgement();
         fduPreviewAdvancesAfterFirstVisibleFrame();
+        fduPlaybackReusesBoundedPrefetch();
+        fduPressureCancelsSpeculationAndKeepsForegroundReads();
         retryNotificationMayUnloadTheModel();
         renderSettingsKeepContentAndScheduleRefinement();
         partialUploadsPreserveRollback();

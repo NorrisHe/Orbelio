@@ -88,7 +88,7 @@ inline std::size_t automaticGpuPreviewBytes(GpuMemorySample gpu,
     }
     auto target = explicitPreviewBytes ? std::min(explicitPreviewBytes, usable / 8 * 7) : usable / 4;
     if (gpu.sharesHostMemory && host) {
-        target = std::min(target, hostWorkingHeadroom(*host) / 4);
+        target = std::min(target, hostAllocationHeadroom(*host) / 4);
     }
     if (explicitAllocationBytes) {
         target = std::min(target, explicitAllocationBytes / 2);
@@ -102,16 +102,14 @@ inline std::size_t automaticGpuPreviewBytes(GpuMemorySample gpu,
 class AdaptivePreviewBudget {
 public:
     std::size_t observe(std::size_t proposed) {
-        if (!bytes_ || proposed < bytes_) {
+        if (!bytes_ || proposed <= bytes_) {
             bytes_ = proposed;
             recoverySamples_ = 0;
-        } else if (proposed - bytes_ >=
-                   std::max({1uz, bytes_ / 4, std::min(16 * ModelLimits::mebibyte, proposed / 8)})) {
-            if (++recoverySamples_ >= 3) {
-                bytes_ = proposed;
-                recoverySamples_ = 0;
-            }
-        } else {
+        } else if (!recoverySamples_ || proposed < recoveryFloor_) {
+            recoveryFloor_ = proposed;
+            recoverySamples_ = 1;
+        } else if (++recoverySamples_ >= 3) {
+            bytes_ = recoveryFloor_;
             recoverySamples_ = 0;
         }
         return bytes_;
@@ -119,6 +117,7 @@ public:
 
 private:
     std::size_t bytes_ = 0;
+    std::size_t recoveryFloor_ = 0;
     unsigned recoverySamples_ = 0;
 };
 }

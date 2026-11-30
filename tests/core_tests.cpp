@@ -59,14 +59,21 @@ static void resourceBudgetHandlesPressureAndFallback() {
             "Resource pressure was treated as missing data");
     const HostMemorySample commitPressure{8192 * mib, 3072 * mib, 256 * mib};
     require(hostWorkingHeadroom(commitPressure) == hostWorkingHeadroom(host) &&
-                cpuApplicationBytes(commitPressure) < cpuApplicationBytes(host),
+                cpuApplicationBytes(commitPressure) < cpuApplicationBytes(host) &&
+                gpuUsableBytes(uma, commitPressure) == gpuUsableBytes(uma, host) &&
+                automaticGpuPreviewBytes(uma, commitPressure, 0) == 48 * mib &&
+                automaticGpuPreviewBytes(discrete, commitPressure, 0) == 912 * mib,
             "Commit pressure changed the physical-memory reading or left allocations uncapped");
     AdaptivePreviewBudget budget;
     require(budget.observe(512 * mib) == 512 * mib && budget.observe(128 * mib) == 128 * mib &&
                 budget.observe(256 * mib) == 128 * mib && budget.observe(256 * mib) == 128 * mib &&
-                budget.observe(144 * mib) == 128 * mib && budget.observe(256 * mib) == 128 * mib &&
+                budget.observe(128 * mib) == 128 * mib && budget.observe(256 * mib) == 128 * mib &&
                 budget.observe(256 * mib) == 128 * mib && budget.observe(256 * mib) == 256 * mib,
             "Adaptive budget did not react to pressure or oscillation");
+    require(budget.observe(240 * mib) == 240 * mib && budget.observe(272 * mib) == 240 * mib &&
+                budget.observe(256 * mib) == 240 * mib && budget.observe(272 * mib) == 240 * mib &&
+                budget.observe(256 * mib) == 256 * mib,
+            "A small recovery did not restore the budget after sustained headroom");
     require(budget.observe(1) == 1 && budget.observe(mib) == 1 && budget.observe(mib) == 1 &&
                 budget.observe(mib) == mib,
             "A small manually capped preview could not recover after pressure");
