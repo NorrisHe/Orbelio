@@ -11,6 +11,7 @@ namespace orbelio {
 struct CenterBounds {
     std::array<float, 3> minimum{};
     std::array<float, 3> maximum{};
+    bool operator==(const CenterBounds&) const = default;
 };
 
 struct StaticScene {

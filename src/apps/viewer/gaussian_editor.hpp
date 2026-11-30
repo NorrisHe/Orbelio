@@ -5,6 +5,8 @@
 #include <orbelio/core/viewport_state.hpp>
 #include <QObject>
 #include <QPointF>
+#include <QTimer>
+#include <QVariantMap>
 #include <QVariantList>
 
 namespace orbelio {
@@ -20,6 +22,7 @@ class GaussianEditor final : public QObject {
     Q_PROPERTY(bool dragging READ dragging NOTIFY changed)
     Q_PROPERTY(bool canRestoreVisibility READ canRestoreVisibility NOTIFY changed)
     Q_PROPERTY(bool cropped READ cropped NOTIFY changed)
+    Q_PROPERTY(QVariantMap selectionBounds READ selectionBounds NOTIFY changed)
 public:
     GaussianEditor(ViewportState& viewport, IExecutor& worker, IExecutor& completions);
     ~GaussianEditor() override;
@@ -44,6 +47,8 @@ public:
 
     bool cropped() const { return bool(viewport_.edits(viewport_.editScope()).crop); }
 
+    QVariantMap selectionBounds() const;
+
     Q_INVOKABLE void select(QPointF first, QPointF last, int change, double clickRadius);
     Q_INVOKABLE void clear();
     Q_INVOKABLE bool translate(double x, double y, double z);
@@ -64,10 +69,21 @@ public:
     Q_INVOKABLE void cancelDrag();
     void reset();
     void observeFrame(const FrameStats& frame);
+    using Content = ViewportState::ContentSnapshot;
+
+    struct BoundsMeasurement {
+        Content content;
+        std::optional<CenterBounds> bounds;
+    };
+
+    void measureBounds(const Content& content);
+    const BoundsMeasurement* measuredBounds(const Content& content) const;
+    static bool needsBoundsMeasurement(const Content& content);
 
 Q_SIGNALS:
     void changed();
     void renderRequested();
+    void boundsChanged();
 
 private:
     void finish(std::uint64_t request, GaussianSelection result, int change, QString error);
@@ -92,6 +108,7 @@ private:
                     std::shared_ptr<const GaussianTransforms> before,
                     std::shared_ptr<const GaussianTransforms> after);
     void updateCentroid();
+    void startBoundsMeasurement();
 
     bool commitLayer(std::optional<double> scope, GaussianEditLayer before, GaussianEditLayer after);
     bool checkEditBudget(std::optional<double> scope, std::size_t count);
@@ -131,10 +148,15 @@ private:
     QVariantList markers_;
     QPointF pivot_{-1, -1};
     std::optional<std::array<float, 3>> centroid_;
+    std::optional<CenterBounds> selectionBounds_;
     std::uint64_t centroidVersion_ = 0;
     std::optional<Drag> drag_;
     QString error_;
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
+    QTimer boundsTimer_;
+    std::optional<std::stop_source> boundsWork_;
+    std::optional<Content> desiredBounds_;
+    std::optional<BoundsMeasurement> sceneBounds_;
 };
 }

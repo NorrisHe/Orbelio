@@ -36,4 +36,13 @@ std::optional<std::array<float, 3>> gaussianSelectionCentroid(
     std::span<const std::size_t> sortedSourceIndices);
 std::optional<std::array<float, 2>> gaussianViewportPosition(const FrameState& frame,
                                                              std::array<float, 3> point);
+
+struct GaussianSelectionGeometry {
+    CenterBounds bounds;
+    std::array<float, 3> centroid;
+};
+
+std::optional<GaussianSelectionGeometry> gaussianSelectionGeometry(const FrameState& frame,
+                                                                   std::span<const std::size_t> sourceIds);
+std::optional<CenterBounds> gaussianVisibleCenterBounds(const FrameState& frame, std::stop_token stop = {});
 }

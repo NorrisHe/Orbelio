@@ -215,10 +215,31 @@ ColumnLayout {
             }
         }
     }
+    Text {
+        objectName: "inspectorBoundsScope"
+        visible: (panel.info.boundsPartial ?? false) || panel.info.boundsUnavailableReason != null
+        text: (panel.info.boundsPartial ?? false) ? "范围基于已解码预览" : panel.info.boundsUnavailableReason ?? ""
+        color: editor.muted
+        font.pixelSize: 11
+    }
+    Repeater {
+        model: (editor.selectionMode ?? false) && (editor.gaussianSelection?.count ?? 0) > 0 ?
+               [["选区中心最小", editor.gaussianSelection?.selectionBounds.minimum],
+                ["选区中心最大", editor.gaussianSelection?.selectionBounds.maximum]] : []
+        ColumnLayout {
+            required property var modelData
+            Layout.fillWidth: true; spacing: 7
+            Text { text: modelData[0]; color: editor.muted; font.pixelSize: 11 }
+            Text {
+                Layout.fillWidth: true; text: panel.vector(modelData[1]); horizontalAlignment: Text.AlignRight
+                color: editor.ink; font.pixelSize: 11; font.family: "Consolas"
+            }
+        }
+    }
     RowLayout {
         Layout.fillWidth: true
         Text { text: "跨帧 ID"; color: editor.muted; font.pixelSize: 11; Layout.fillWidth: true }
-        Text { text: "不支持"; color: editor.ink; font.pixelSize: 11 }
+        Text { text: (panel.info.hasStableIds ?? false) ? "FDU 源高斯" : "不支持"; color: editor.ink; font.pixelSize: 11 }
     }
     Rectangle { Layout.fillWidth: true; height: 1; color: editor.rule }
     ComboBox {

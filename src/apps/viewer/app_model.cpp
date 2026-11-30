@@ -35,6 +35,7 @@ AppModel::~AppModel() {
 void AppModel::installGaussianEditor(IExecutor& worker, IExecutor& completions) {
     gaussianEditor_ = std::make_unique<GaussianEditor>(viewport_, worker, completions);
     connect(this, &AppModel::sceneChanged, gaussianEditor_.get(), &GaussianEditor::reset);
+    connect(gaussianEditor_.get(), &GaussianEditor::boundsChanged, this, &AppModel::inspectorChanged);
     connect(gaussianEditor_.get(), &GaussianEditor::renderRequested, this, &AppModel::frameRequested);
     connect(gaussianEditor_.get(), &GaussianEditor::renderRequested, this, [this] {
         gaussianEditStatus_.clear();
@@ -82,13 +83,30 @@ QVariantMap AppModel::inspector() const {
         {"gaussians", qulonglong(content.fdu4d ? content.fdu4d->sourceCount() : spatial->sourceCount())},
         {"shDegree", spatial->shDegree},
         {"representation", content.fdu4d ? "FDU 4DGS" : "Static 3DGS"},
-        {"hasStableIds", false},
-        {"boundsUnavailableReason",
-         content.fdu4d ? "Dynamic bounds have not been measured" : "No decoded bounds"}};
-    if (!content.fdu4d && spatial->centerBounds) {
-        const auto& bounds = *spatial->centerBounds;
+        {"hasStableIds", bool(content.fdu4d)}};
+    std::optional<CenterBounds> centerBounds;
+    if (GaussianEditor::needsBoundsMeasurement(content)) {
+        const auto* measurement = gaussianEditor_ ? gaussianEditor_->measuredBounds(content) : nullptr;
+        if (measurement) {
+            centerBounds = measurement->bounds;
+            if (!centerBounds) {
+                result["boundsUnavailableReason"] = QStringLiteral("当前范围没有可见中心");
+            }
+        } else {
+            result["boundsUnavailableReason"] = QStringLiteral("正在测量当前范围");
+        }
+    } else {
+        centerBounds = spatial->centerBounds;
+        if (!centerBounds) {
+            result["boundsUnavailableReason"] = QStringLiteral("没有解码中心");
+        }
+    }
+    if (centerBounds) {
+        const auto& bounds = *centerBounds;
         result["boundsMinimum"] = QVariantList{bounds.minimum[0], bounds.minimum[1], bounds.minimum[2]};
         result["boundsMaximum"] = QVariantList{bounds.maximum[0], bounds.maximum[1], bounds.maximum[2]};
+        const auto sourceCount = content.fdu4d ? content.fdu4d->sourceCount() : spatial->sourceCount();
+        result["boundsPartial"] = spatial->count() < sourceCount;
     }
     if (!previousScene_ && sequencePlayer_.active()) {
         result["representation"] = content.fdu4d ? "FDU 4DGS" : "PLY Sequence";
@@ -611,6 +629,9 @@ void AppModel::acceptFrame(const FrameReport& report, const QString& error) {
     const bool sceneBecameReady = finishSceneUpload(frame);
     if (gaussianEditor_) {
         gaussianEditor_->observeFrame(frame);
+        if (loadState_ == LoadState::Ready && !previousScene_) {
+            gaussianEditor_->measureBounds(sequencePlayer_.confirmedContent());
+        }
     }
     if (sequenceFrame == SequencePlayer::FrameAcceptance::Committed) {
         Q_EMIT inspectorChanged();

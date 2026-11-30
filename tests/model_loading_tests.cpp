@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QDateTime>
+#include <QEventLoop>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -163,6 +164,10 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     require(moved && std::abs((*moved)[0] - .5) < 1e-5 && std::abs((*moved)[1] - .5) < 1e-5,
             "FDU source motion did not rotate and scale around the evaluated selection centroid");
     observe();
+    const auto selectedBounds = editor.selectionBounds();
+    require(selectedBounds["minimum"] == selectedBounds["maximum"] &&
+                std::abs(selectedBounds["maximum"].toList().value(1).toDouble() - .5) < 1e-5,
+            "Inspector selection bounds did not include conditioned and edited geometry");
     const auto committed = viewport.transforms(std::nullopt);
     const auto gestureStart = editor.pivot();
     const auto gestureEnd = gestureStart + QPointF(.1, 0);
@@ -199,6 +204,61 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
             "FDU crop did not preserve source IDs over Seek");
     editor.undo();
     require(!viewport.frame(0, 100, 100).crop, "FDU crop could not be undone after Seek");
+}
+
+void fduInspectorMeasuresOnlyItsCurrentEditedTime() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath("bounds.fdu4d");
+    QFile source(path);
+    const auto fixtureBytes = fdu_fixture::model();
+    require(directory.isValid() && source.open(QIODevice::WriteOnly) &&
+                source.write(fixtureBytes.data(), qsizetype(fixtureBytes.size())) ==
+                    qsizetype(fixtureBytes.size()),
+            "Could not create FDU bounds fixture");
+    source.close();
+    Fixture fixture;
+    fixture.model->installGaussianEditor(fixture.worker, fixture.completions);
+    fixture.loadReady(path);
+    const auto processTimer = [&] {
+        QEventLoop loop;
+        QTimer timer;
+        timer.setSingleShot(true);
+        timer.setTimerType(Qt::PreciseTimer);
+        QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+        timer.start(180);
+        loop.exec();
+        require(!fixture.worker.tasks.empty(), "Inspector did not schedule bounds on the worker");
+    };
+    require(!fixture.model->inspector().contains("boundsMinimum"), "Unmeasured FDU used static bounds");
+    processTimer();
+    fixture.worker.runOne();
+    const auto initial = fixture.viewport.frame(0, 100, 100);
+    fixture.viewport.setFduTime(initial.fdu4d->endTime);
+    fixture.completeFrame();
+    fixture.completions.runOne();
+    require(!fixture.model->inspector().contains("boundsMinimum"),
+            "A delayed result published at the wrong time");
+    processTimer();
+    fixture.worker.runOne();
+    fixture.completions.runOne();
+    const auto prior = fixture.model->inspector();
+    require(prior.contains("boundsMinimum") && prior["hasStableIds"].toBool(),
+            "Inspector did not publish measured FDU source bounds");
+    const auto move = std::make_shared<orbelio::GaussianTransforms>();
+    move->emplace(0, orbelio::GaussianTransform{.offset = {3, 0, 0}});
+    fixture.viewport.setEdits(std::nullopt,
+                              {move, std::make_shared<orbelio::GaussianCrop>(orbelio::GaussianCrop{0})});
+    fixture.completeFrame();
+    require(!fixture.model->inspector().contains("boundsMinimum"), "Edited scene still advertised old range");
+    processTimer();
+    fixture.worker.runOne();
+    fixture.completions.runOne();
+    const auto changed = fixture.model->inspector();
+    const auto priorX = prior["boundsMinimum"].toList().value(0).toDouble();
+    const auto movedX = changed["boundsMinimum"].toList().value(0).toDouble();
+    require(changed.contains("boundsMinimum") && changed["boundsMinimum"] == changed["boundsMaximum"] &&
+                std::abs(movedX - priorX - 3.) < 1e-5,
+            "Inspector bounds did not follow the cropped and translated FDU source");
 }
 
 void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
@@ -582,6 +642,7 @@ int main(int argc, char** argv) {
         require(settings.isValid(), "Could not create isolated camera settings directory");
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
         selectionTracksPlyFrameAndKeepsFduIdentity();
+        fduInspectorMeasuresOnlyItsCurrentEditedTime();
         gaussianEditsSaveAndReopenWithTheirSourceFrames();
         latestRequestWinsWithBoundedQueues();
         failurePreservesSceneAndRetryResetsCamera();

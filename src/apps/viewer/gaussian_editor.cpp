@@ -28,12 +28,107 @@ GaussianTransform aroundPoint(GaussianTransform delta, const std::array<float, 3
     }
     return delta;
 }
+
+GaussianEditLayer layerFor(const GaussianEditor::Content& content) {
+    if (!content.edits) {
+        return {};
+    }
+    const auto layer = content.edits->find(content.fdu4d ? std::nullopt : content.sequenceTime);
+    return layer == content.edits->end() ? GaussianEditLayer{} : layer->second;
+}
+
+bool sameBoundsContent(const GaussianEditor::Content& first, const GaussianEditor::Content& second) {
+    return first.scene == second.scene && first.fdu4d == second.fdu4d &&
+           first.sequenceTime == second.sequenceTime && layerFor(first) == layerFor(second);
+}
 }
 
 GaussianEditor::GaussianEditor(ViewportState& viewport, IExecutor& worker, IExecutor& completions)
-    : viewport_(viewport), worker_(worker), completions_(completions) {}
+    : viewport_(viewport), worker_(worker), completions_(completions) {
+    boundsTimer_.setSingleShot(true);
+    boundsTimer_.setInterval(150);
+    connect(&boundsTimer_, &QTimer::timeout, this, &GaussianEditor::startBoundsMeasurement);
+}
 
-GaussianEditor::~GaussianEditor() { cancelPending(); }
+GaussianEditor::~GaussianEditor() {
+    cancelPending();
+    if (boundsWork_) {
+        boundsWork_->request_stop();
+    }
+}
+
+QVariantMap GaussianEditor::selectionBounds() const {
+    if (!selectionBounds_ || dragging()) {
+        return {};
+    }
+    const auto& [lo, hi] = *selectionBounds_;
+    return {{"minimum", QVariantList{lo[0], lo[1], lo[2]}}, {"maximum", QVariantList{hi[0], hi[1], hi[2]}}};
+}
+
+bool GaussianEditor::needsBoundsMeasurement(const Content& content) {
+    const auto layer = layerFor(content);
+    return bool(content.fdu4d) || (content.scene && (layer.transforms || layer.crop));
+}
+
+const GaussianEditor::BoundsMeasurement* GaussianEditor::measuredBounds(const Content& content) const {
+    return sceneBounds_ && sameBoundsContent(sceneBounds_->content, content) ? &*sceneBounds_ : nullptr;
+}
+
+void GaussianEditor::measureBounds(const Content& content) {
+    if (!needsBoundsMeasurement(content)) {
+        desiredBounds_.reset();
+        sceneBounds_.reset();
+        boundsTimer_.stop();
+        if (boundsWork_) {
+            boundsWork_->request_stop();
+        }
+        return;
+    }
+    desiredBounds_ = content;
+    if (!measuredBounds(content) && !boundsWork_ && !boundsTimer_.isActive()) {
+        boundsTimer_.start();
+    }
+}
+
+void GaussianEditor::startBoundsMeasurement() {
+    if (!desiredBounds_ || boundsWork_ || measuredBounds(*desiredBounds_)) {
+        return;
+    }
+    const auto content = *desiredBounds_;
+    const auto layer = layerFor(content);
+    FrameState state{};
+    state.scene = content.scene;
+    state.fdu4d = content.fdu4d;
+    state.timestampSeconds = content.sequenceTime.value_or(0);
+    state.transforms = layer.transforms;
+    state.crop = layer.crop;
+    const auto stop = boundsWork_.emplace().get_token();
+    const QPointer<GaussianEditor> receiver(this);
+    auto* completions = &completions_;
+    const bool accepted = worker_.tryPost(
+        [receiver, completions, content, state, stop] {
+            const auto bounds = gaussianVisibleCenterBounds(state, stop);
+            completions->tryPost([receiver, content, bounds, stop] {
+                if (!receiver) {
+                    return;
+                }
+                receiver->boundsWork_.reset();
+                if (!stop.stop_requested() && receiver->desiredBounds_ &&
+                    sameBoundsContent(content, *receiver->desiredBounds_)) {
+                    receiver->sceneBounds_ = BoundsMeasurement{content, bounds};
+                    Q_EMIT receiver->boundsChanged();
+                }
+                if (receiver->desiredBounds_ && !receiver->measuredBounds(*receiver->desiredBounds_)) {
+                    receiver->boundsTimer_.start();
+                }
+            });
+        },
+        sizeof(state));
+    if (!accepted) {
+        boundsWork_.reset();
+        boundsTimer_.start();
+    }
+}
 
 FrameState GaussianEditor::frame() const { return viewport_.frame(0, width_, height_); }
 
@@ -52,12 +147,14 @@ void GaussianEditor::clear() {
     selected_.clear();
     markers_.clear();
     centroid_.reset();
+    selectionBounds_.reset();
     pivot_ = {-1, -1};
     error_.clear();
     Q_EMIT changed();
 }
 
 void GaussianEditor::reset() {
+    measureBounds({});
     undo_.clear();
     redo_.clear();
     clear();
@@ -459,11 +556,13 @@ void GaussianEditor::observeFrame(const FrameStats& stats) {
     if (!selected_.empty()) {
         const auto previous = markers_;
         const auto previousPivot = pivot_;
+        const auto previousBounds = selectionBounds_;
         if (centroidVersion_ != stats.sceneVersion) {
             updateCentroid();
         }
         updateMarkers();
-        if (editScopeChanged || markers_ != previous || pivot_ != previousPivot) {
+        if (editScopeChanged || markers_ != previous || pivot_ != previousPivot ||
+            selectionBounds_ != previousBounds) {
             Q_EMIT changed();
         }
     } else if (editScopeChanged) {
@@ -573,6 +672,8 @@ void GaussianEditor::updateMarkers() {
 void GaussianEditor::updateCentroid() {
     const auto state = frame();
     centroidVersion_ = state.sceneVersion;
-    centroid_ = gaussianSelectionCentroid(state, selected_);
+    const auto geometry = gaussianSelectionGeometry(state, selected_);
+    centroid_ = geometry ? std::optional(geometry->centroid) : std::nullopt;
+    selectionBounds_ = geometry ? std::optional(geometry->bounds) : std::nullopt;
 }
 }

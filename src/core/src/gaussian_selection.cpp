@@ -40,7 +40,21 @@ std::optional<std::array<float, 3>> centerAt(const FrameState& frame,
     if (center && edit) {
         center = edit->point(*center);
     }
+    if (center && !std::ranges::all_of(*center, [](float value) { return std::isfinite(value); })) {
+        return {};
+    }
     return center;
+}
+
+void extendBounds(std::optional<CenterBounds>& bounds, const std::array<float, 3>& point) {
+    if (!bounds) {
+        bounds = CenterBounds{point, point};
+        return;
+    }
+    for (std::size_t axis = 0; axis < point.size(); ++axis) {
+        bounds->minimum[axis] = std::min(bounds->minimum[axis], point[axis]);
+        bounds->maximum[axis] = std::max(bounds->maximum[axis], point[axis]);
+    }
 }
 
 double dot(const std::array<double, 3>& point, const std::array<float, 3>& axis) {
@@ -178,25 +192,56 @@ std::vector<std::array<float, 2>> gaussianSelectionMarkers(const FrameState& fra
 
 std::optional<std::array<float, 3>> gaussianSelectionCentroid(const FrameState& frame,
                                                               std::span<const std::size_t> indices) {
+    const auto geometry = gaussianSelectionGeometry(frame, indices);
+    return geometry ? std::optional(geometry->centroid) : std::nullopt;
+}
+
+std::optional<GaussianSelectionGeometry> gaussianSelectionGeometry(const FrameState& frame,
+                                                                   std::span<const std::size_t> indices) {
     const auto* scene = spatialScene(frame);
     if (!scene) {
         return {};
     }
     std::array<double, 3> sum{};
+    std::optional<CenterBounds> bounds;
     std::size_t count = 0;
     for (const auto id : indices) {
         const auto index = residentIndex(frame, *scene, id);
         const auto point = index ? centerAt(frame, *scene, *index) : std::nullopt;
         if (point) {
+            extendBounds(bounds, *point);
             for (std::size_t axis = 0; axis < sum.size(); ++axis) {
                 sum[axis] += (*point)[axis];
             }
             ++count;
         }
     }
-    return count ? std::optional(
-                       std::array{float(sum[0] / count), float(sum[1] / count), float(sum[2] / count)})
-                 : std::nullopt;
+    if (!bounds) {
+        return {};
+    }
+    return GaussianSelectionGeometry{*bounds,
+                                     {float(sum[0] / count), float(sum[1] / count), float(sum[2] / count)}};
+}
+
+std::optional<CenterBounds> gaussianVisibleCenterBounds(const FrameState& frame, std::stop_token stop) {
+    const auto* scene = spatialScene(frame);
+    if (!scene) {
+        return {};
+    }
+    std::optional<CenterBounds> bounds;
+    const auto count = frame.crop ? frame.crop->size() : scene->count();
+    for (std::size_t i = 0; i < count; ++i) {
+        if (i % cancelCheckInterval == 0 && stop.stop_requested()) {
+            return {};
+        }
+        const auto index = frame.crop ? residentIndex(frame, *scene, (*frame.crop)[i]) : std::optional(i);
+        if (index) {
+            if (const auto center = centerAt(frame, *scene, *index)) {
+                extendBounds(bounds, *center);
+            }
+        }
+    }
+    return bounds;
 }
 
 std::optional<std::array<float, 2>> gaussianViewportPosition(const FrameState& frame,
