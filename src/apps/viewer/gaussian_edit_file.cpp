@@ -11,9 +11,9 @@
 namespace orbelio {
 namespace {
 constexpr quint32 magic = 0x4f524245;
-constexpr quint32 version = 1;
+constexpr quint32 version = 2;
 constexpr quint32 pointLimit = gaussianEditPointLimit;
-constexpr qint64 maximumFileBytes = 28 + 40 * qint64(pointLimit);
+constexpr qint64 maximumFileBytes = 28 + 60 * qint64(pointLimit);
 constexpr quint32 assetScope = std::numeric_limits<quint32>::max();
 
 struct FileStamp {
@@ -71,8 +71,8 @@ GaussianEditFile loadGaussianEdits(const QString& path,
     input >> fileMagic >> fileVersion;
     const auto source = readStamp(input);
     input >> groups;
-    if (fileMagic != magic || fileVersion != version || stamp(path) != source || groups > pointLimit ||
-        groups > (sequence ? sequence->frames.size() : 1)) {
+    if (fileMagic != magic || (fileVersion != 1 && fileVersion != version) || stamp(path) != source ||
+        groups > pointLimit || groups > (sequence ? sequence->frames.size() : 1)) {
         return invalid;
     }
     auto result = std::make_shared<GaussianEditDocument>();
@@ -96,19 +96,22 @@ GaussianEditFile loadGaussianEdits(const QString& path,
             scope = entry.timestampSeconds;
         }
         remaining -= count;
-        auto translations = std::make_shared<GaussianTranslations>();
+        auto transforms = std::make_shared<GaussianTransforms>();
         for (quint32 point = 0; point < count; ++point) {
             quint32 id = 0;
-            std::array<float, 3> offset{};
-            input >> id >> offset[0] >> offset[1] >> offset[2];
+            GaussianTransform edit;
+            input >> id >> edit.offset[0] >> edit.offset[1] >> edit.offset[2];
+            if (fileVersion == version) {
+                input >> edit.rotation[0] >> edit.rotation[1] >> edit.rotation[2] >> edit.rotation[3] >>
+                    edit.logScale;
+            }
             if (input.status() != QDataStream::Ok || (!sequence && id >= sourceCount) ||
-                (!translations->empty() && id <= translations->rbegin()->first) ||
-                !std::ranges::all_of(offset, [](float value) { return std::isfinite(value); })) {
+                (!transforms->empty() && id <= transforms->rbegin()->first) || !edit.valid()) {
                 return invalid;
             }
-            translations->emplace_hint(translations->end(), id, offset);
+            transforms->emplace_hint(transforms->end(), id, edit);
         }
-        if (!result->emplace(scope, std::move(translations)).second) {
+        if (!result->emplace(scope, std::move(transforms)).second) {
             return invalid;
         }
     }
@@ -139,11 +142,11 @@ QString saveGaussianEdits(const QString& path,
            << quint32(document ? document->size() : 0);
     quint32 remaining = pointLimit;
     if (document) {
-        for (const auto& [scope, translations] : *document) {
-            if (translations->size() > remaining) {
+        for (const auto& [scope, transforms] : *document) {
+            if (transforms->size() > remaining) {
                 return QStringLiteral("编辑文件超出容量");
             }
-            remaining -= quint32(translations->size());
+            remaining -= quint32(transforms->size());
             auto index = assetScope;
             auto identity = *source;
             if (sequence && scope) {
@@ -158,9 +161,11 @@ QString saveGaussianEdits(const QString& path,
             } else if (sequence || scope) {
                 return QStringLiteral("编辑范围与源模型不匹配");
             }
-            output << index << identity.bytes << identity.modifiedMs << quint32(translations->size());
-            for (const auto& [id, offset] : *translations) {
-                output << quint32(id) << offset[0] << offset[1] << offset[2];
+            output << index << identity.bytes << identity.modifiedMs << quint32(transforms->size());
+            for (const auto& [id, edit] : *transforms) {
+                output << quint32(id) << edit.offset[0] << edit.offset[1] << edit.offset[2]
+                       << edit.rotation[0] << edit.rotation[1] << edit.rotation[2] << edit.rotation[3]
+                       << edit.logScale;
             }
         }
     }

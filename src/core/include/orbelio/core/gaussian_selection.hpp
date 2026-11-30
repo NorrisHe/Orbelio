@@ -31,4 +31,7 @@ GaussianSelection pickGaussianCenter(const FrameState& frame,
 std::vector<std::array<float, 2>> gaussianSelectionMarkers(const FrameState& frame,
                                                            std::span<const std::size_t> sortedSourceIndices,
                                                            std::size_t maxMarkers);
+std::optional<std::array<float, 3>> gaussianSelectionCentroid(
+    const FrameState& frame,
+    std::span<const std::size_t> sortedSourceIndices);
 }

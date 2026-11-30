@@ -25,12 +25,10 @@ std::optional<std::array<float, 3>> centerAt(const FrameState& frame,
     } else if (1 / (1 + std::exp(-double(scene.opacityLogits[index]))) >= alphaCutoff) {
         center = std::array{scene.positions[x], scene.positions[x + 1], scene.positions[x + 2]};
     }
-    if (center && frame.translations) {
-        const auto it = frame.translations->find(sourceIndex(frame, scene, index));
-        if (it != frame.translations->end()) {
-            for (std::size_t axis = 0; axis < 3; ++axis) {
-                (*center)[axis] += it->second[axis];
-            }
+    if (center && frame.transforms) {
+        const auto it = frame.transforms->find(sourceIndex(frame, scene, index));
+        if (it != frame.transforms->end()) {
+            center = it->second.point(*center);
         }
     }
     return center;
@@ -167,5 +165,28 @@ std::vector<std::array<float, 2>> gaussianSelectionMarkers(const FrameState& fra
         }
     }
     return markers;
+}
+
+std::optional<std::array<float, 3>> gaussianSelectionCentroid(const FrameState& frame,
+                                                              std::span<const std::size_t> indices) {
+    const auto* scene = spatialScene(frame);
+    if (!scene) {
+        return {};
+    }
+    std::array<double, 3> sum{};
+    std::size_t count = 0;
+    for (const auto id : indices) {
+        const auto index = residentIndex(frame, *scene, id);
+        const auto point = index ? centerAt(frame, *scene, *index) : std::nullopt;
+        if (point) {
+            for (std::size_t axis = 0; axis < sum.size(); ++axis) {
+                sum[axis] += (*point)[axis];
+            }
+            ++count;
+        }
+    }
+    return count ? std::optional(
+                       std::array{float(sum[0] / count), float(sum[1] / count), float(sum[2] / count)})
+                 : std::nullopt;
 }
 }

@@ -35,6 +35,8 @@ public:
     Q_INVOKABLE void select(QPointF first, QPointF last, int change, double clickRadius);
     Q_INVOKABLE void clear();
     Q_INVOKABLE bool translate(double x, double y, double z);
+    Q_INVOKABLE bool rotate(double x, double y, double z);
+    Q_INVOKABLE bool scale(double factor);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     void reset();
@@ -51,11 +53,12 @@ private:
     void cancelPending();
     FrameState frame() const;
     bool selectionIsCurrent() const;
+    bool transformSelection(GaussianTransform delta, bool aroundCentroid);
 
-    struct TranslationChange {
+    struct TransformChange {
         std::optional<double> scope;
-        std::shared_ptr<const GaussianTranslations> before;
-        std::shared_ptr<const GaussianTranslations> after;
+        std::shared_ptr<const GaussianTransforms> before;
+        std::shared_ptr<const GaussianTransforms> after;
     };
 
     void publish();
@@ -67,8 +70,8 @@ private:
     std::uint64_t request_ = 0;
     std::optional<double> plyFrameTime_;
     std::vector<std::size_t> selected_;
-    std::vector<TranslationChange> undo_;
-    std::vector<TranslationChange> redo_;
+    std::vector<TransformChange> undo_;
+    std::vector<TransformChange> redo_;
     QVariantList markers_;
     QString error_;
     std::uint32_t width_ = 0;

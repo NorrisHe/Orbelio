@@ -51,7 +51,17 @@ ColumnLayout {
             visible: text.length > 0
             color: editor.muted
         }
-        Text { text: "世界坐标平移"; color: editor.muted }
+        ComboBox {
+            id: transformMode
+            objectName: "gaussianTransformMode"
+            Layout.fillWidth: true
+            model: ["世界坐标平移", "绕选区中心旋转", "绕选区中心等比缩放"]
+            Accessible.name: "选区变换"
+            onActivated: {
+                for (let i = 0; i < translationFields.count; ++i)
+                    translationFields.itemAt(i).clear()
+            }
+        }
         RowLayout {
             Layout.fillWidth: true
             Repeater {
@@ -59,23 +69,30 @@ ColumnLayout {
                 model: ["X", "Y", "Z"]
                 TextField {
                     required property string modelData
+                    required property int index
                     objectName: "gaussianTranslation" + modelData
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    placeholderText: modelData
-                    Accessible.name: modelData + " 轴位移"
+                    visible: transformMode.currentIndex !== 2 || index === 0
+                    placeholderText: transformMode.currentIndex === 2 ? "倍率" :
+                                     transformMode.currentIndex === 1 ? modelData + "°" : modelData
+                    Accessible.name: placeholderText
                 }
             }
         }
         UiButton {
             objectName: "applyGaussianTranslationButton"
-            text: "应用平移"
+            text: ["应用平移", "应用旋转", "应用缩放"][transformMode.currentIndex]
             enabled: appModel.loadState === "Ready" && (editor.gaussianSelection?.count ?? 0) > 0
                      && !(editor.gaussianSelection?.busy ?? false)
             onClicked: {
                 const fields = [translationFields.itemAt(0), translationFields.itemAt(1), translationFields.itemAt(2)]
                 const values = fields.map(field => Number(field.text))
-                if (editor.gaussianSelection.translate(values[0], values[1], values[2]))
+                const selection = editor.gaussianSelection
+                const success = transformMode.currentIndex === 2 ? selection.scale(values[0]) :
+                                transformMode.currentIndex === 1 ? selection.rotate(values[0], values[1], values[2]) :
+                                selection.translate(values[0], values[1], values[2])
+                if (success)
                     fields.forEach(field => field.clear())
             }
         }

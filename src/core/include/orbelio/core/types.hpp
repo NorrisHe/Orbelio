@@ -9,6 +9,7 @@
 #include "fdu4d_scene.hpp"
 #include "camera.hpp"
 #include "render_settings.hpp"
+#include "gaussian_transform.hpp"
 #include <vector>
 
 namespace orbelio {
@@ -29,8 +30,8 @@ struct FrameCapture {
     std::vector<float> normals;
 };
 
-using GaussianTranslations = std::map<std::size_t, std::array<float, 3>>;
-using GaussianEditDocument = std::map<std::optional<double>, std::shared_ptr<const GaussianTranslations>>;
+using GaussianTransforms = std::map<std::size_t, GaussianTransform>;
+using GaussianEditDocument = std::map<std::optional<double>, std::shared_ptr<const GaussianTransforms>>;
 inline constexpr std::size_t gaussianEditPointLimit = 1'048'576;
 
 struct FrameState {
@@ -45,7 +46,7 @@ struct FrameState {
     std::uint32_t width = 1;
     std::uint32_t height = 1;
     RenderSettings renderSettings;
-    std::shared_ptr<const GaussianTranslations> translations;
+    std::shared_ptr<const GaussianTransforms> transforms;
 };
 
 struct PoolStats {

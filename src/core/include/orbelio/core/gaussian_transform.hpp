@@ -1,0 +1,56 @@
+#pragma once
+
+#include <array>
+#include <cmath>
+
+namespace orbelio {
+using GaussianQuaternion = std::array<float, 4>; // w, x, y, z
+
+inline GaussianQuaternion multiplyGaussianRotations(const GaussianQuaternion& a,
+                                                    const GaussianQuaternion& b) {
+    return {a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+            a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+            a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+            a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]};
+}
+
+struct GaussianTransform {
+    std::array<float, 3> offset{};
+    GaussianQuaternion rotation{1, 0, 0, 0};
+    float logScale = 0;
+
+    bool operator==(const GaussianTransform&) const = default;
+
+    std::array<float, 3> vector(std::array<float, 3> value) const {
+        if (rotation != GaussianQuaternion{1, 0, 0, 0}) {
+            const auto [w, x, y, z] = rotation;
+            const auto [vx, vy, vz] = value;
+            const std::array cross{2 * (y * vz - z * vy), 2 * (z * vx - x * vz), 2 * (x * vy - y * vx)};
+            value = {vx + w * cross[0] + y * cross[2] - z * cross[1],
+                     vy + w * cross[1] + z * cross[0] - x * cross[2],
+                     vz + w * cross[2] + x * cross[1] - y * cross[0]};
+        }
+        if (logScale != 0) {
+            const auto factor = std::exp(logScale);
+            for (auto& axis : value) {
+                axis *= factor;
+            }
+        }
+        return value;
+    }
+
+    std::array<float, 3> point(std::array<float, 3> value) const {
+        value = vector(value);
+        for (std::size_t axis = 0; axis < value.size(); ++axis) {
+            value[axis] += offset[axis];
+        }
+        return value;
+    }
+
+    bool valid() const {
+        const auto [w, x, y, z] = rotation;
+        return std::abs(w * w + x * x + y * y + z * z - 1) < .001f && std::abs(logScale) <= 20 &&
+               std::isfinite(offset[0]) && std::isfinite(offset[1]) && std::isfinite(offset[2]);
+    }
+};
+}

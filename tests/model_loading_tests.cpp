@@ -2,6 +2,8 @@
 #include <asset_reader.hpp>
 #include "fdu_fixture.hpp"
 #include <QCoreApplication>
+#include <QDataStream>
+#include <QDateTime>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -112,7 +114,8 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     completions.runOne();
     require(editor.count() == 1, "Current PLY frame was not selected");
     const std::array translation{.25f, 0.f, 0.f};
-    require(editor.translate(.25, 0, 0) && viewport.frame(0, 100, 100).translations->at(0) == translation,
+    require(editor.translate(.25, 0, 0) &&
+                viewport.frame(0, 100, 100).transforms->at(0).offset == translation,
             "PLY translation was not published for the current frame");
     editor.select({0, 0}, {1, 1}, 0, 0);
     viewport.setSequenceFrame(ply, 1);
@@ -120,10 +123,10 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     worker.runOne();
     require(editor.count() == 0 && !editor.busy() && completions.tasks.empty(),
             "A stale PLY query published results after changing frames");
-    require(!viewport.frame(0, 100, 100).translations,
+    require(!viewport.frame(0, 100, 100).transforms,
             "An independent PLY frame inherited another frame's edit");
     viewport.setSequenceFrame(ply, 0);
-    require(viewport.frame(0, 100, 100).translations->at(0) == translation,
+    require(viewport.frame(0, 100, 100).transforms->at(0).offset == translation,
             "Returning to an edited PLY frame lost its translation");
 
     editor.reset();
@@ -145,14 +148,20 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     viewport.setFduTime(.5);
     observe();
     require(editor.count() == 1 && !editor.markers().empty() && editor.markers() != translated &&
-                viewport.frame(0, 100, 100).translations->at(0) == translation,
+                viewport.frame(0, 100, 100).transforms->at(0).offset == translation,
             "FDU seek discarded the selected source identity or used its stale projected center");
     const auto later = editor.markers();
     editor.undo();
-    require(!viewport.frame(0, 100, 100).translations && editor.markers() != later,
+    require(!viewport.frame(0, 100, 100).transforms && editor.markers() != later,
             "Undo after FDU seek did not clear the source translation");
     editor.redo();
     require(editor.markers() == later, "Redo after an FDU seek did not restore the translated center");
+    require(editor.rotate(0, 0, 90) && editor.scale(2), "Could not transform the FDU selection");
+    viewport.setFduTime(1);
+    const std::array ids{std::size_t(0)};
+    const auto moved = orbelio::gaussianSelectionCentroid(viewport.frame(0, 100, 100), ids);
+    require(moved && std::abs((*moved)[0] - .5) < 1e-5 && std::abs((*moved)[1] - .5) < 1e-5,
+            "FDU source motion did not rotate and scale around the evaluated selection centroid");
 }
 
 void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
@@ -169,32 +178,32 @@ void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
     require(sequence.open(QIODevice::WriteOnly) && sequence.write(contents) == contents.size(),
             "Could not write PLY sequence fixture");
     sequence.close();
-    const auto move = std::make_shared<orbelio::GaussianTranslations>();
-    move->emplace(14, std::array{.25f, -.5f, .75f});
+    const auto move = std::make_shared<orbelio::GaussianTransforms>();
+    move->emplace(14, orbelio::GaussianTransform{.offset = {.25f, -.5f, .75f}, .logScale = .5f});
     const auto originalSize = QFileInfo(first).size();
     {
         Fixture editor;
         editor.loadReady(first);
-        editor.viewport.setTranslations(std::nullopt, move);
+        editor.viewport.setTransforms(std::nullopt, move);
         require(editor.model->gaussianEditsDirty() && editor.model->saveGaussianEditDocument() &&
                     !editor.model->gaussianEditsDirty(),
                 "Static edits did not save");
         editor.loadReady(manifest);
-        editor.viewport.setTranslations(1., move);
+        editor.viewport.setTransforms(1., move);
         require(editor.model->saveGaussianEditDocument(), "PLY frame edit did not save");
     }
     {
         Fixture reopened;
         reopened.loadReady(first);
-        require(reopened.viewport.frame(0, 100, 100).translations &&
-                    *reopened.viewport.frame(0, 100, 100).translations == *move &&
+        require(reopened.viewport.frame(0, 100, 100).transforms &&
+                    *reopened.viewport.frame(0, 100, 100).transforms == *move &&
                     !reopened.model->gaussianEditsDirty() && QFileInfo(first).size() == originalSize,
                 "Opening a fresh Viewer did not restore the static edit or changed the source");
-        reopened.viewport.setTranslations(std::nullopt, {});
+        reopened.viewport.setTransforms(std::nullopt, {});
         require(reopened.model->saveGaussianEditDocument(), "Removing the last edit could not be saved");
         reopened.loadReady(manifest);
-        require(!reopened.viewport.frame(0, 100, 100).translations && reopened.viewport.translations(1.) &&
-                    *reopened.viewport.translations(1.) == *move,
+        require(!reopened.viewport.frame(0, 100, 100).transforms && reopened.viewport.transforms(1.) &&
+                    *reopened.viewport.transforms(1.) == *move,
                 "The saved PLY edit applied to the wrong frame");
     }
     QFile replaced(second);
@@ -202,11 +211,27 @@ void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
     replaced.close();
     Fixture reopened;
     reopened.loadReady(manifest);
-    require(!reopened.viewport.translations(1.) && !reopened.model->gaussianEditStatus().isEmpty(),
+    require(!reopened.viewport.transforms(1.) && !reopened.model->gaussianEditStatus().isEmpty(),
             "Edits were applied to a changed PLY source");
     reopened.loadReady(first);
     require(!reopened.viewport.content().edits && !reopened.model->gaussianEditsDirty(),
             "A removed edit reappeared after reopening");
+    const QFileInfo source(first);
+    QFile oldEdits(first + ".orbelio-edits");
+    require(oldEdits.open(QIODevice::WriteOnly), "Could not write old edits fixture");
+    QDataStream stream(&oldEdits);
+    stream.setVersion(QDataStream::Qt_6_0);
+    stream.setFloatingPointPrecision(QDataStream::SinglePrecision);
+    stream << quint32(0x4f524245) << quint32(1) << source.size() << source.lastModified().toMSecsSinceEpoch()
+           << quint32(1) << quint32(0xffffffff) << source.size() << source.lastModified().toMSecsSinceEpoch()
+           << quint32(1) << quint32(14) << .25f << -.5f << .75f;
+    require(stream.status() == QDataStream::Ok, "Could not encode old translation");
+    oldEdits.close();
+    reopened.loadReady(first);
+    require(reopened.viewport.transforms(std::nullopt) &&
+                reopened.viewport.transforms(std::nullopt)->at(14) ==
+                    orbelio::GaussianTransform{.offset = {.25f, -.5f, .75f}},
+            "Version one translation did not survive the file format update");
 }
 
 void latestRequestWinsWithBoundedQueues() {
@@ -318,18 +343,17 @@ void fduUsesItsOpeningTimeAndFallsBackFromBadCameraData() {
     fixture.loadReady(path);
     require(fixture.viewport.camera().target == std::array{.875f, 0.f, 0.f},
             "Malformed camera did not fall back to FDU opening-time framing");
-    const auto edit = std::make_shared<orbelio::GaussianTranslations>();
-    edit->emplace(0, std::array{.125f, 0.f, 0.f});
-    fixture.viewport.setTranslations(std::nullopt, edit);
+    const auto edit = std::make_shared<orbelio::GaussianTransforms>();
+    edit->emplace(0, orbelio::GaussianTransform{.offset = {.125f, 0.f, 0.f}});
+    fixture.viewport.setTransforms(std::nullopt, edit);
     require(fixture.model->saveGaussianEditDocument(), "Could not save FDU source edit");
     Fixture reopened;
     reopened.loadReady(path);
     const auto initial = reopened.viewport.frame(0, 100, 100);
     reopened.viewport.setFduTime(initial.fdu4d->endTime);
     const auto later = reopened.viewport.frame(0, 100, 100);
-    require(initial.translations && *initial.translations == *edit &&
-                initial.timestampSeconds != later.timestampSeconds &&
-                initial.translations == later.translations,
+    require(initial.transforms && *initial.transforms == *edit &&
+                initial.timestampSeconds != later.timestampSeconds && initial.transforms == later.transforms,
             "Fresh Viewer lost the saved FDU source edit after Seek");
 }
 

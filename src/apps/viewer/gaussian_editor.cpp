@@ -1,5 +1,6 @@
 #include "gaussian_editor.hpp"
 #include <QPointer>
+#include <QQuaternion>
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -50,34 +51,64 @@ bool GaussianEditor::selectionIsCurrent() const {
 }
 
 bool GaussianEditor::translate(double x, double y, double z) {
-    if (!selectionIsCurrent()) {
+    return transformSelection({.offset = {float(x), float(y), float(z)}}, false);
+}
+
+bool GaussianEditor::rotate(double x, double y, double z) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
         return false;
     }
-    const std::array delta{float(x), float(y), float(z)};
-    if (delta == std::array<float, 3>{} ||
-        !std::ranges::all_of(delta, [](float component) { return std::isfinite(component); })) {
+    const auto angle = [](double value) { return float(std::remainder(value, 360.)); };
+    const auto rotation = QQuaternion::fromAxisAndAngle(0, 0, 1, angle(z)) *
+                          QQuaternion::fromAxisAndAngle(0, 1, 0, angle(y)) *
+                          QQuaternion::fromAxisAndAngle(1, 0, 0, angle(x));
+    return transformSelection({.rotation = {rotation.scalar(), rotation.x(), rotation.y(), rotation.z()}},
+                              true);
+}
+
+bool GaussianEditor::scale(double factor) {
+    return transformSelection({.logScale = float(std::log(factor))}, true);
+}
+
+bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCentroid) {
+    if (!selectionIsCurrent() || !delta.valid() || delta == GaussianTransform{}) {
         return false;
     }
-    const auto before = viewport_.translations(plyFrameTime_);
-    auto after =
-        before ? std::make_shared<GaussianTranslations>(*before) : std::make_shared<GaussianTranslations>();
-    for (const auto id : selected_) {
-        auto& offset = (*after)[id];
-        for (std::size_t axis = 0; axis < delta.size(); ++axis) {
-            offset[axis] += delta[axis];
-            if (!std::isfinite(offset[axis])) {
-                return false;
-            }
+    if (aroundCentroid) {
+        const auto center = gaussianSelectionCentroid(frame(), selected_);
+        if (!center) {
+            return false;
         }
-        if (offset == std::array<float, 3>{}) {
+        const auto moved = delta.vector(*center);
+        for (std::size_t axis = 0; axis < moved.size(); ++axis) {
+            delta.offset[axis] = (*center)[axis] - moved[axis];
+        }
+    }
+    const auto before = viewport_.transforms(plyFrameTime_);
+    auto after =
+        before ? std::make_shared<GaussianTransforms>(*before) : std::make_shared<GaussianTransforms>();
+    for (const auto id : selected_) {
+        auto& edit = (*after)[id];
+        edit.offset = delta.point(edit.offset);
+        if (delta.rotation != GaussianQuaternion{1, 0, 0, 0}) {
+            edit.rotation = multiplyGaussianRotations(delta.rotation, edit.rotation);
+            const auto [w, x, y, z] = edit.rotation;
+            const auto unit = QQuaternion(w, x, y, z).normalized();
+            edit.rotation = {unit.scalar(), unit.x(), unit.y(), unit.z()};
+        }
+        edit.logScale += delta.logScale;
+        if (!edit.valid()) {
+            return false;
+        }
+        if (edit == GaussianTransform{}) {
             after->erase(id);
         }
     }
     auto documentPointCount = after->size();
     if (const auto document = viewport_.content().edits) {
-        for (const auto& [scope, translations] : *document) {
+        for (const auto& [scope, transforms] : *document) {
             if (scope != plyFrameTime_) {
-                documentPointCount += translations->size();
+                documentPointCount += transforms->size();
             }
         }
     }
@@ -99,7 +130,7 @@ bool GaussianEditor::translate(double x, double y, double z) {
     }
     undo_.erase(undo_.begin(), undo_.begin() + std::ptrdiff_t(oldest));
     redo_.clear();
-    viewport_.setTranslations(plyFrameTime_, after);
+    viewport_.setTransforms(plyFrameTime_, after);
     publish();
     return true;
 }
@@ -109,7 +140,7 @@ void GaussianEditor::undo() {
         return;
     }
     const auto& change = undo_.back();
-    viewport_.setTranslations(change.scope, change.before);
+    viewport_.setTransforms(change.scope, change.before);
     redo_.push_back(std::move(undo_.back()));
     undo_.pop_back();
     publish();
@@ -120,7 +151,7 @@ void GaussianEditor::redo() {
         return;
     }
     const auto& change = redo_.back();
-    viewport_.setTranslations(change.scope, change.after);
+    viewport_.setTransforms(change.scope, change.after);
     undo_.push_back(std::move(redo_.back()));
     redo_.pop_back();
     publish();

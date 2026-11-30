@@ -110,7 +110,7 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
         validateScene(*frame.scene);
     }
     const auto& settings = frame.renderSettings;
-    translations_ = frame.translations;
+    transforms_ = frame.transforms;
     const bool plyPreview = frame.scene->sourceGaussians != 0;
     const auto nextBudget = nextTemporal.active() || plyPreview ? settings.gpuPreviewBytes : 0;
     const auto stride = positionBytes * (nextTemporal.active() ? 2 : 1) + orientationBytes +
@@ -172,7 +172,7 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
             return Change::Upload;
         }
     }
-    if (translations_ != uploadedTranslations_) {
+    if (transforms_ != uploadedTransforms_) {
         return Change::Edit;
     }
     return timeChanged ? Change::Time : Change::None;
@@ -215,35 +215,56 @@ void NativeSceneUpload::updatePreview(std::vector<std::size_t> sources) {
     uploadedCount_ = 0;
 }
 
-void NativeSceneUpload::packPosition(std::byte* output, std::size_t source) const {
+const GaussianTransform* NativeSceneUpload::transformFor(std::size_t source) const {
+    if (!transforms_) {
+        return nullptr;
+    }
+    const auto it = transforms_->find(sourceIndex(source));
+    return it == transforms_->end() ? nullptr : &it->second;
+}
+
+void NativeSceneUpload::packPosition(std::byte* output,
+                                     std::size_t source,
+                                     const GaussianTransform* edit) const {
     std::array<float, 4> position{scene_->positions[source * 3],
                                   scene_->positions[source * 3 + 1],
                                   scene_->positions[source * 3 + 2],
                                   scene_->opacityLogits[source]};
-    if (translations_) {
-        const auto it = translations_->find(sourceIndex(source));
-        if (it != translations_->end()) {
-            for (std::size_t axis = 0; axis < 3; ++axis) {
-                position[axis] += it->second[axis];
-            }
-        }
+    if (edit) {
+        const auto moved = edit->point({position[0], position[1], position[2]});
+        std::ranges::copy(moved, position.begin());
     }
     std::memcpy(output, position.data(), positionBytes);
     if (temporal_.active()) {
-        const std::array<float, 4> motion{temporal_.velocities[source * 3],
-                                          temporal_.velocities[source * 3 + 1],
-                                          temporal_.velocities[source * 3 + 2],
-                                          temporal_.times[source]};
+        std::array<float, 4> motion{temporal_.velocities[source * 3],
+                                    temporal_.velocities[source * 3 + 1],
+                                    temporal_.velocities[source * 3 + 2],
+                                    temporal_.times[source]};
+        if (edit) {
+            const auto velocity = edit->vector({motion[0], motion[1], motion[2]});
+            std::ranges::copy(velocity, motion.begin());
+        }
         std::memcpy(output + positionBytes, motion.data(), positionBytes);
     }
 }
 
-void NativeSceneUpload::packOrientation(std::byte* output, std::size_t source) const {
+void NativeSceneUpload::packOrientation(std::byte* output,
+                                        std::size_t source,
+                                        const GaussianTransform* edit) const {
     std::memcpy(output, scene_->rotations.data() + source * 4, 4 * sizeof(float));
-    const std::array<float, 4> scale{scene_->logScales[source * 3],
-                                     scene_->logScales[source * 3 + 1],
-                                     scene_->logScales[source * 3 + 2],
-                                     temporal_.active() ? temporal_.variances[source] : 0};
+    std::array<float, 4> scale{scene_->logScales[source * 3],
+                               scene_->logScales[source * 3 + 1],
+                               scene_->logScales[source * 3 + 2],
+                               temporal_.active() ? temporal_.variances[source] : 0};
+    if (edit) {
+        GaussianQuaternion rotation;
+        std::memcpy(rotation.data(), output, 4 * sizeof(float));
+        rotation = multiplyGaussianRotations(edit->rotation, rotation);
+        std::memcpy(output, rotation.data(), 4 * sizeof(float));
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            scale[axis] += edit->logScale;
+        }
+    }
     std::memcpy(output + 4 * sizeof(float), scale.data(), 4 * sizeof(float));
 }
 
@@ -289,8 +310,9 @@ void NativeSceneUpload::packUpload(std::size_t first, std::size_t end) {
     auto* bytes = static_cast<std::byte*>(staging_.mapped);
     for (std::size_t i = 0; i < points; ++i) {
         const auto source = decodedIndex(first + i);
-        packPosition(bytes + i * positionStride(), source);
-        packOrientation(bytes + points * positionStride() + i * orientationBytes, source);
+        const auto* edit = transformFor(source);
+        packPosition(bytes + i * positionStride(), source, edit);
+        packOrientation(bytes + points * positionStride() + i * orientationBytes, source, edit);
         packHarmonics(bytes + points * (positionStride() + orientationBytes) + i * harmonicStride(), source);
     }
 }
@@ -361,12 +383,12 @@ void NativeSceneUpload::recordUpload(VkCommandBuffer command, std::size_t end) {
 
 void NativeSceneUpload::prepareEdits(std::size_t end) {
     editSlots_.clear();
-    if (uploadedTranslations_ == translations_) {
+    if (uploadedTransforms_ == transforms_) {
         return;
     }
-    static const GaussianTranslations empty;
-    const auto& before = uploadedTranslations_ ? *uploadedTranslations_ : empty;
-    const auto& after = translations_ ? *translations_ : empty;
+    static const GaussianTransforms empty;
+    const auto& before = uploadedTransforms_ ? *uploadedTransforms_ : empty;
+    const auto& after = transforms_ ? *transforms_ : empty;
     const auto [first, last] = uploadRange(end);
     const auto bound = limitedPreview() ? targetCount_ : uploadedCount_;
     auto old = before.begin();
@@ -405,7 +427,7 @@ void NativeSceneUpload::prepareEdits(std::size_t end) {
     if (!editSlots_.empty()) {
         reserveBuffer(allocator_,
                       editStaging_,
-                      editSlots_.size() * positionStride(),
+                      editSlots_.size() * (positionStride() + orientationBytes),
                       VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                       NativeHostAccess::Upload,
                       counts_);
@@ -416,32 +438,41 @@ void NativeSceneUpload::recordEdits(VkCommandBuffer command) {
     if (editSlots_.empty()) {
         return;
     }
-    const auto stride = positionStride();
+    const auto positions = editSlots_.size() * positionStride();
     auto* bytes = static_cast<std::byte*>(editStaging_.mapped);
     for (std::size_t i = 0; i < editSlots_.size(); ++i) {
-        packPosition(bytes + i * stride, decodedIndex(editSlots_[i]));
+        const auto source = decodedIndex(editSlots_[i]);
+        const auto* edit = transformFor(source);
+        packPosition(bytes + i * positionStride(), source, edit);
+        packOrientation(bytes + positions + i * orientationBytes, source, edit);
     }
-    vkCheck(vmaFlushAllocation(allocator_, editStaging_.allocation, 0, editSlots_.size() * stride),
+    vkCheck(vmaFlushAllocation(
+                allocator_, editStaging_.allocation, 0, positions + editSlots_.size() * orientationBytes),
             "vmaFlushAllocation Gaussian edits");
     std::vector<VkBufferCopy> copies;
-    for (std::size_t i = 0; i < editSlots_.size();) {
-        const auto page = editSlots_[i] / pageGaussians;
-        copies.clear();
-        do {
-            const auto slot = editSlots_[i];
-            if (!copies.empty() &&
-                copies.back().dstOffset + copies.back().size == slot % pageGaussians * stride) {
-                copies.back().size += stride;
-            } else {
-                copies.push_back({i * stride, slot % pageGaussians * stride, stride});
-            }
-            ++i;
-        } while (i < editSlots_.size() && editSlots_[i] / pageGaussians == page);
-        vkCmdCopyBuffer(command,
-                        editStaging_.handle,
-                        pages_[page].buffers[0].handle,
-                        static_cast<std::uint32_t>(copies.size()),
-                        copies.data());
+    const std::array editStrides{positionStride(), orientationBytes};
+    for (std::size_t component = 0; component < editStrides.size(); ++component) {
+        const auto stride = editStrides[component];
+        const auto base = component == 0 ? 0 : positions;
+        for (std::size_t i = 0; i < editSlots_.size();) {
+            const auto page = editSlots_[i] / pageGaussians;
+            copies.clear();
+            do {
+                const auto slot = editSlots_[i];
+                if (!copies.empty() &&
+                    copies.back().dstOffset + copies.back().size == slot % pageGaussians * stride) {
+                    copies.back().size += stride;
+                } else {
+                    copies.push_back({base + i * stride, slot % pageGaussians * stride, stride});
+                }
+                ++i;
+            } while (i < editSlots_.size() && editSlots_[i] / pageGaussians == page);
+            vkCmdCopyBuffer(command,
+                            editStaging_.handle,
+                            pages_[page].buffers[component].handle,
+                            static_cast<std::uint32_t>(copies.size()),
+                            copies.data());
+        }
     }
 }
 
@@ -495,7 +526,7 @@ void NativeSceneUpload::reserveModel(std::size_t end) {
 }
 
 void NativeSceneUpload::commitUpload(std::size_t end) {
-    uploadedTranslations_ = translations_;
+    uploadedTransforms_ = transforms_;
     destroyBuffer(allocator_, editStaging_);
     if (limitedPreview()) {
         const auto first = nextMissingPage(uploadedCount_, end);

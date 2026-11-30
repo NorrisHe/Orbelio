@@ -23,7 +23,7 @@ public:
 
     std::optional<double> editScope() const { return fdu4d_ ? std::nullopt : sequenceTime_; }
 
-    std::shared_ptr<const GaussianTranslations> translations(std::optional<double> scope) const {
+    std::shared_ptr<const GaussianTransforms> transforms(std::optional<double> scope) const {
         if (!edits_) {
             return {};
         }
@@ -31,7 +31,7 @@ public:
         return it == edits_->end() ? nullptr : it->second;
     }
 
-    void setTranslations(std::optional<double> scope, std::shared_ptr<const GaussianTranslations> value) {
+    void setTransforms(std::optional<double> scope, std::shared_ptr<const GaussianTransforms> value) {
         auto updated = edits_ ? std::make_shared<GaussianEditDocument>(*edits_)
                               : std::make_shared<GaussianEditDocument>();
         if (value && !value->empty()) {
@@ -163,7 +163,7 @@ public:
                 .width = std::max(1u, width),
                 .height = std::max(1u, height),
                 .renderSettings = renderSettings_,
-                .translations = translations(editScope())};
+                .transforms = transforms(editScope())};
     }
 
 private:
