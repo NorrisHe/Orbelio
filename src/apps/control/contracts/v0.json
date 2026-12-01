@@ -1,0 +1,625 @@
+{
+  "schemaVersion": "1.0",
+  "protocolVersions": ["2026-07-28", "2025-11-25"],
+  "coordinates": {
+    "cameraAxes": ["right", "down", "forward"],
+    "worldUp": "-Y",
+    "matrixLayout": "column-major",
+    "distanceUnit": "asset_units",
+    "angleUnit": "degrees",
+    "timeUnit": "seconds",
+    "viewportUnit": "physical_pixels",
+    "quaternionOrder": "wxyz"
+  },
+  "defaults": {"readyLevel": "target_ready", "replacePolicy": "reject_if_busy", "artifactRepresentation": "metadata"},
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "revision": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$", "maxLength": 20},
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?![/\\\\])(?!.*:)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$)).+$"
+    },
+    "float": {"type": "number", "minimum": -10000000000, "maximum": 10000000000},
+    "positive": {"type": "number", "exclusiveMinimum": 0, "maximum": 10000000000},
+    "bool": {"type": "boolean"},
+    "count": {"type": "integer", "minimum": 0, "maximum": 8000000},
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {"$ref": "#/$defs/id"},
+        "sceneId": {"$ref": "#/$defs/id"},
+        "viewportId": {"$ref": "#/$defs/id"}
+      },
+      "required": ["instanceId"]
+    },
+    "frameAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshotId": {"$ref": "#/$defs/id"},
+        "frameId": {"$ref": "#/$defs/id"},
+        "contentVersion": {"$ref": "#/$defs/revision"},
+        "refining": {"$ref": "#/$defs/bool"}
+      },
+      "required": ["snapshotId", "frameId", "contentVersion", "refining"]
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "artifactId": {"$ref": "#/$defs/id"},
+        "uri": {"type": "string", "format": "uri"},
+        "mimeType": {"type": "string", "enum": ["image/png", "application/json"]},
+        "bytes": {"type": "integer", "minimum": 0},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "snapshotId": {"$ref": "#/$defs/id"},
+        "frameId": {"$ref": "#/$defs/id"}
+      },
+      "required": ["artifactId", "uri", "mimeType", "bytes", "sha256", "snapshotId"]
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "CONFLICT",
+            "INSTANCE_EXPIRED",
+            "STALE_SCENE",
+            "SNAPSHOT_EXPIRED",
+            "UNSUPPORTED_CAPABILITY",
+            "BUSY",
+            "BUDGET_EXCEEDED",
+            "ACCESS_DENIED",
+            "CANCEL_TOO_LATE",
+            "DEVICE_LOST",
+            "INVALID_REQUEST"
+          ]
+        },
+        "message": {"type": "string"},
+        "retryable": {"$ref": "#/$defs/bool"},
+        "target": {"$ref": "#/$defs/target"},
+        "traceId": {"$ref": "#/$defs/id"},
+        "recoveryAction": {"type": "string"},
+        "expected": {},
+        "actual": {}
+      },
+      "required": ["code", "message", "retryable", "traceId"]
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {"$ref": "#/$defs/id"},
+        "status": {"type": "string", "enum": ["queued", "applied", "succeeded", "failed", "cancelled", "superseded"]},
+        "completionTarget": {
+          "type": "string",
+          "enum": [
+            "applied",
+            "observed",
+            "first_frame",
+            "snapshot",
+            "timeline",
+            "released",
+            "artifact",
+            "operation",
+            "cancel"
+          ]
+        },
+        "result": {"type": "object"},
+        "error": {"$ref": "#/$defs/failure"},
+        "pollAfterMs": {"type": "integer", "minimum": 0, "maximum": 5000}
+      },
+      "required": ["operationId", "status", "completionTarget"]
+    },
+    "pose": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {"type": "array", "items": {"$ref": "#/$defs/float"}, "maxItems": 3, "minItems": 3},
+        "distance": {"$ref": "#/$defs/positive"},
+        "yawDegrees": {"$ref": "#/$defs/float"},
+        "pitchDegrees": {"type": "number", "minimum": -89, "maximum": 89},
+        "fovDegrees": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180},
+        "mode": {"type": "string", "enum": ["orbit", "free"]}
+      },
+      "required": ["target", "distance", "yawDegrees", "pitchDegrees", "fovDegrees", "mode"]
+    },
+    "failureReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"schemaVersion": {"const": "1.0"}, "ok": {"const": false}, "error": {"$ref": "#/$defs/failure"}},
+      "required": ["schemaVersion", "ok", "error"]
+    },
+    "operationAccepted": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"schemaVersion": {"const": "1.0"}, "ok": {"const": true}, "operation": {"$ref": "#/$defs/operation"}},
+      "required": ["schemaVersion", "ok", "operation"]
+    }
+  },
+  "completion": {
+    "applied": "Owner-thread mutation is applied and its resulting revision is returned.",
+    "observed": "One owner-thread observation with explicit freshness and revision metadata.",
+    "first_frame": "The GPU completed a frame belonging to the requested content or snapshot.",
+    "snapshot": "The GPU completed the designated frame snapshot with the requested state.",
+    "timeline": "The requested scene and applied time are acknowledged at the selected readiness level.",
+    "released": "The target scene was unloaded and active resources for the target were released.",
+    "artifact": "The requested snapshot was encoded and atomically published as an artifact.",
+    "operation": "The current state of the authorized operation is returned.",
+    "cancel": "The cancellation outcome and current operation state are returned."
+  },
+  "errorCodes": [
+    "CONFLICT",
+    "INSTANCE_EXPIRED",
+    "STALE_SCENE",
+    "SNAPSHOT_EXPIRED",
+    "UNSUPPORTED_CAPABILITY",
+    "BUSY",
+    "BUDGET_EXCEEDED",
+    "ACCESS_DENIED",
+    "CANCEL_TOO_LATE",
+    "DEVICE_LOST",
+    "INVALID_REQUEST"
+  ],
+  "tools": [
+    {
+      "name": "orbelio_list_instances",
+      "scope": "scene:read",
+      "outcome": "observed",
+      "inputSchema": {"type": "object", "additionalProperties": false, "properties": {}, "required": []},
+      "outputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "schemaVersion": {"const": "1.0"},
+              "ok": {"const": true},
+              "instances": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {"instanceId": {"$ref": "#/$defs/id"}, "displayName": {"$ref": "#/$defs/id"}},
+                  "required": ["instanceId", "displayName"]
+                }
+              }
+            },
+            "required": ["schemaVersion", "ok", "instances"]
+          },
+          {"$ref": "#/$defs/failureReply"}
+        ]
+      }
+    },
+    {
+      "name": "orbelio_get_context",
+      "scope": "scene:read",
+      "outcome": "observed",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sections": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["scene", "camera", "timeline", "render", "performance", "capabilities"]
+            },
+            "maxItems": 6
+          },
+          "fields": {"type": "array", "items": {"$ref": "#/$defs/id"}, "maxItems": 32}
+        },
+        "required": ["instanceId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "schemaVersion": {"const": "1.0"},
+              "ok": {"const": true},
+              "target": {"$ref": "#/$defs/target"},
+              "controlRevision": {"$ref": "#/$defs/revision"},
+              "context": {"type": "object"}
+            },
+            "required": ["schemaVersion", "ok", "target", "controlRevision", "context"]
+          },
+          {"$ref": "#/$defs/failureReply"}
+        ]
+      }
+    },
+    {
+      "name": "orbelio_get_scene",
+      "scope": "scene:read",
+      "outcome": "observed",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "fields": {"type": "array", "items": {"$ref": "#/$defs/id"}, "maxItems": 32}
+        },
+        "required": ["instanceId", "sceneId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "schemaVersion": {"const": "1.0"},
+              "ok": {"const": true},
+              "target": {"$ref": "#/$defs/target"},
+              "contentVersion": {"$ref": "#/$defs/revision"},
+              "scene": {"type": "object"}
+            },
+            "required": ["schemaVersion", "ok", "target", "contentVersion", "scene"]
+          },
+          {"$ref": "#/$defs/failureReply"}
+        ]
+      }
+    },
+    {
+      "name": "orbelio_open_scene",
+      "scope": "scene:load",
+      "outcome": "first_frame",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "expectedControlRevision": {"$ref": "#/$defs/revision"},
+          "rootId": {"$ref": "#/$defs/id"},
+          "relativePath": {"$ref": "#/$defs/relativePath"},
+          "replacePolicy": {"type": "string", "enum": ["reject_if_busy", "replace_pending"]}
+        },
+        "required": ["instanceId", "requestId", "expectedControlRevision", "rootId", "relativePath"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_unload_scene",
+      "scope": "scene:unload",
+      "outcome": "released",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "expectedControlRevision": {"$ref": "#/$defs/revision"}
+        },
+        "required": ["instanceId", "sceneId", "requestId", "expectedControlRevision"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_set_camera",
+      "scope": "camera:write",
+      "outcome": "snapshot",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "viewportId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "expectedCameraRevision": {"$ref": "#/$defs/revision"},
+          "camera": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "target": {"type": "array", "items": {"$ref": "#/$defs/float"}, "maxItems": 3, "minItems": 3},
+              "distance": {"$ref": "#/$defs/positive"},
+              "yawDegrees": {"$ref": "#/$defs/float"},
+              "pitchDegrees": {"type": "number", "minimum": -89, "maximum": 89},
+              "fovDegrees": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180},
+              "mode": {"type": "string", "enum": ["orbit", "free"]}
+            },
+            "required": ["target", "distance", "yawDegrees", "pitchDegrees", "fovDegrees", "mode"]
+          }
+        },
+        "required": ["instanceId", "sceneId", "viewportId", "requestId", "expectedCameraRevision", "camera"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_fit_camera",
+      "scope": "camera:write",
+      "outcome": "snapshot",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "viewportId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "expectedCameraRevision": {"$ref": "#/$defs/revision"}
+        },
+        "required": ["instanceId", "sceneId", "viewportId", "requestId", "expectedCameraRevision"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_reset_camera",
+      "scope": "camera:write",
+      "outcome": "snapshot",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "viewportId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "expectedCameraRevision": {"$ref": "#/$defs/revision"}
+        },
+        "required": ["instanceId", "sceneId", "viewportId", "requestId", "expectedCameraRevision"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_set_playback",
+      "scope": "timeline:write",
+      "outcome": "applied",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "viewportId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "expectedTimelineRevision": {"$ref": "#/$defs/revision"},
+          "playing": {"$ref": "#/$defs/bool"},
+          "looping": {"$ref": "#/$defs/bool"}
+        },
+        "required": ["instanceId", "sceneId", "viewportId", "requestId", "expectedTimelineRevision", "playing", "looping"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_seek",
+      "scope": "timeline:write",
+      "outcome": "timeline",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "viewportId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "expectedTimelineRevision": {"$ref": "#/$defs/revision"},
+          "timeSeconds": {"$ref": "#/$defs/float"},
+          "replacePolicy": {"type": "string", "enum": ["reject_if_busy", "replace_pending"]},
+          "readyLevel": {"type": "string", "enum": ["first_frame", "target_ready"]}
+        },
+        "required": ["instanceId", "sceneId", "viewportId", "requestId", "expectedTimelineRevision", "timeSeconds"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_set_render_settings",
+      "scope": "render:write",
+      "outcome": "snapshot",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "viewportId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "expectedRenderRevision": {"$ref": "#/$defs/revision"},
+          "settings": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "maxGaussians": {"$ref": "#/$defs/count"},
+              "uploadGaussiansPerFrame": {"$ref": "#/$defs/count"},
+              "attributeView": {"type": "string", "enum": ["normal", "depth", "opacity", "scale"]},
+              "range": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {"minimum": {"$ref": "#/$defs/float"}, "maximum": {"$ref": "#/$defs/float"}},
+                "required": ["minimum", "maximum"]
+              }
+            },
+            "required": [],
+            "minProperties": 1
+          }
+        },
+        "required": ["instanceId", "sceneId", "viewportId", "requestId", "expectedRenderRevision", "settings"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_capture_viewport",
+      "scope": "capture:read",
+      "outcome": "artifact",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "viewportId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "snapshotId": {"$ref": "#/$defs/id"},
+          "readyLevel": {"type": "string", "enum": ["first_frame", "target_ready"]},
+          "outputTarget": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "outputRootId": {"$ref": "#/$defs/id"},
+              "relativePath": {"$ref": "#/$defs/relativePath"},
+              "overwrite": {"$ref": "#/$defs/bool"}
+            },
+            "required": ["outputRootId", "relativePath"]
+          }
+        },
+        "required": ["instanceId", "sceneId", "viewportId", "requestId", "snapshotId"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_export_camera",
+      "scope": "export:write",
+      "outcome": "artifact",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "viewportId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "snapshotId": {"$ref": "#/$defs/id"},
+          "outputTarget": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "outputRootId": {"$ref": "#/$defs/id"},
+              "relativePath": {"$ref": "#/$defs/relativePath"},
+              "overwrite": {"$ref": "#/$defs/bool"}
+            },
+            "required": ["outputRootId", "relativePath"]
+          }
+        },
+        "required": ["instanceId", "sceneId", "viewportId", "requestId", "snapshotId"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_get_artifact",
+      "scope": "artifact:read",
+      "outcome": "observed",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "artifactId": {"$ref": "#/$defs/id"},
+          "representation": {"type": "string", "enum": ["metadata", "image", "json"]}
+        },
+        "required": ["instanceId", "artifactId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "schemaVersion": {"const": "1.0"},
+              "ok": {"const": true},
+              "artifact": {"$ref": "#/$defs/artifact"},
+              "data": {}
+            },
+            "required": ["schemaVersion", "ok", "artifact", "data"]
+          },
+          {"$ref": "#/$defs/failureReply"}
+        ]
+      }
+    },
+    {
+      "name": "orbelio_get_operation",
+      "scope": "operation:read",
+      "outcome": "operation",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "operationId": {"$ref": "#/$defs/id"},
+          "waitMs": {"type": "integer", "minimum": 0, "maximum": 5000}
+        },
+        "required": ["instanceId", "operationId"]
+      },
+      "outputSchema": {"type": "object", "oneOf": [{"$ref": "#/$defs/operationAccepted"}, {"$ref": "#/$defs/failureReply"}]}
+    },
+    {
+      "name": "orbelio_cancel_operation",
+      "scope": "operation:cancel",
+      "outcome": "cancel",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "requestId": {"$ref": "#/$defs/id"},
+          "operationId": {"$ref": "#/$defs/id"}
+        },
+        "required": ["instanceId", "requestId", "operationId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "schemaVersion": {"const": "1.0"},
+              "ok": {"const": true},
+              "accepted": {"$ref": "#/$defs/bool"},
+              "operation": {"$ref": "#/$defs/operation"}
+            },
+            "required": ["schemaVersion", "ok", "accepted", "operation"]
+          },
+          {"$ref": "#/$defs/failureReply"}
+        ]
+      }
+    },
+    {
+      "name": "orbelio_get_performance",
+      "scope": "scene:read",
+      "outcome": "observed",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instanceId": {"$ref": "#/$defs/id"},
+          "sceneId": {"$ref": "#/$defs/id"},
+          "viewportId": {"$ref": "#/$defs/id"},
+          "view": {"type": "string", "enum": ["summary", "window"]},
+          "maxSamples": {"type": "integer", "minimum": 1, "maximum": 120}
+        },
+        "required": ["instanceId", "sceneId", "viewportId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "schemaVersion": {"const": "1.0"},
+              "ok": {"const": true},
+              "target": {"$ref": "#/$defs/target"},
+              "snapshotId": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+              "metrics": {"type": "object"}
+            },
+            "required": ["schemaVersion", "ok", "target", "snapshotId", "metrics"]
+          },
+          {"$ref": "#/$defs/failureReply"}
+        ]
+      }
+    }
+  ]
+}

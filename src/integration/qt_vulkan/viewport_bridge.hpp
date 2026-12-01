@@ -5,6 +5,7 @@
 #include <renderer_stats.hpp>
 #include <QObject>
 #include <QString>
+#include <atomic>
 
 namespace orbelio {
 class ViewportBridge final : public QObject {
@@ -13,6 +14,12 @@ class ViewportBridge final : public QObject {
 public:
     ViewportBridge(ViewportState& state, std::shared_ptr<const IVulkanRendererFactory> rendererFactory);
     FrameState frame(double time, std::uint32_t width, std::uint32_t height) const;
+
+    std::uint64_t nextSnapshotSerial() { return ++snapshotSerial_; }
+
+    std::uint64_t nextRenderSerial() { return ++renderSerial_; }
+
+    std::uint64_t renderSerial() const { return renderSerial_.load(); }
 
     std::shared_ptr<const IVulkanRendererFactory> rendererFactory() const { return rendererFactory_; }
 
@@ -64,6 +71,8 @@ Q_SIGNALS:
 
 private:
     ViewportState& state_;
+    std::atomic<std::uint64_t> snapshotSerial_ = 0;
+    std::atomic<std::uint64_t> renderSerial_ = 0;
     std::shared_ptr<const IVulkanRendererFactory> rendererFactory_;
 };
 }

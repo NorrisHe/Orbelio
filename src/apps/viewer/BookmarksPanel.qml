@@ -41,6 +41,28 @@ Rectangle {
                 enabled: appModel.hasScene && cameraTools.bookmarks.length < 16
                 onClicked: { editor.clearMovement(); cameraTools.saveBookmark() }
             }
+            RowLayout {
+                Layout.fillWidth: true
+                UiButton {
+                    objectName: "saveOpeningCameraButton"
+                    text: "设为初始视角"
+                    Layout.fillWidth: true; Layout.preferredHeight: 32
+                    enabled: appModel.loadState === "Ready"
+                    onClicked: {
+                        editor.clearMovement()
+                        if (!appModel.saveOpeningCamera()) editor.showOutputStatus("无法保存初始视角")
+                    }
+                }
+                UiButton {
+                    objectName: "clearOpeningCameraButton"
+                    glyph: "Trash"; width: 28; height: 32
+                    Accessible.name: "清除模型初始视角"
+                    enabled: appModel.loadState === "Ready" && appModel.hasSavedOpeningCamera
+                    onClicked: {
+                        if (!appModel.clearOpeningCamera()) editor.showOutputStatus("无法清除初始视角")
+                    }
+                }
+            }
             Image {
                 visible: !cameraTools.bookmarks.length
                 source: "assets/icons/Camera.png"

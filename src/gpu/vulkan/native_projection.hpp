@@ -17,7 +17,7 @@ public:
     NativeProjection(const NativeProjection&) = delete;
     NativeProjection& operator=(const NativeProjection&) = delete;
 
-    void reserve(std::size_t targetCount);
+    void reserve(std::size_t targetCount, std::size_t cropMaskWords);
     void releaseStorage() noexcept;
     void reserveNormals(std::size_t targetCount, bool withNormals);
     void project(VkCommandBuffer command,
@@ -66,6 +66,7 @@ private:
     NativePipeline projectionNormals_;
     NativePipeline shading_;
     NativeBuffer projectionSettings_;
+    std::shared_ptr<const std::vector<std::uint32_t>> uploadedCropMask_;
     NativeBuffer projected_;
     NativeBuffer projectedNormals_;
     NativeBuffer keys_;

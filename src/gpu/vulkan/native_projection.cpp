@@ -90,13 +90,17 @@ void NativeProjection::destroy() noexcept {
     }
 }
 
-void NativeProjection::reserve(std::size_t targetCount) {
+void NativeProjection::reserve(std::size_t targetCount, std::size_t cropMaskWords) {
+    const auto settingsBuffer = projectionSettings_.handle;
     reserveBuffer(allocator_,
                   projectionSettings_,
-                  sizeof(ProjectionSettings),
+                  sizeof(ProjectionSettings) + cropMaskWords * sizeof(std::uint32_t),
                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                   NativeHostAccess::None,
                   counts_);
+    if (settingsBuffer != projectionSettings_.handle) {
+        uploadedCropMask_.reset();
+    }
     reserveBuffer(allocator_,
                   projected_,
                   targetCount * projectedBytes,
@@ -215,12 +219,27 @@ void NativeProjection::project(VkCommandBuffer command,
                                const NativeSceneUpload& model,
                                std::uint32_t count,
                                bool diagnostics) {
+    const auto& crop = model.cropMask();
     const ProjectionSettings settings{camera.intrinsics,
                                       {camera.depthRange[0],
                                        camera.depthRange[1],
                                        float(camera.projection == CameraProjection::Orthographic),
-                                       0}};
+                                       float(bool(crop))}};
     vkCmdUpdateBuffer(command, projectionSettings_.handle, 0, sizeof(settings), &settings);
+    if (crop != uploadedCropMask_) {
+        if (crop) {
+            constexpr auto wordsPerUpdate = 65'536 / sizeof(std::uint32_t);
+            for (std::size_t first = 0; first < crop->size(); first += wordsPerUpdate) {
+                const auto bytes = std::min(wordsPerUpdate, crop->size() - first) * sizeof(std::uint32_t);
+                vkCmdUpdateBuffer(command,
+                                  projectionSettings_.handle,
+                                  sizeof(settings) + first * sizeof(std::uint32_t),
+                                  bytes,
+                                  crop->data() + first);
+            }
+        }
+        uploadedCropMask_ = crop;
+    }
     if (diagnostics) {
         vkCmdFillBuffer(command, counter_.handle, 0, projectionCounterBytes, 0);
     }

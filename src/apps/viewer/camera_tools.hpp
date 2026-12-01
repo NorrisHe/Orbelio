@@ -8,6 +8,8 @@
 #include <functional>
 
 namespace orbelio {
+QByteArray cameraDocument(const CameraState& camera, std::uint32_t width, std::uint32_t height);
+
 class CameraTools final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QStringList bookmarks READ bookmarks NOTIFY changed)

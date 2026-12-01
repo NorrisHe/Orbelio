@@ -81,8 +81,17 @@ struct BackendStats {
     double telemetryAgeMs = 0;
 };
 
+struct ViewportSnapshot {
+    std::uint64_t serial = 0;
+    CameraState camera;
+    RenderSettings renderSettings;
+    double timestampSeconds = 0;
+    std::uint64_t renderSerial = 0;
+};
+
 struct FrameReport {
     FrameStats frame;
     BackendStats backend;
+    std::optional<ViewportSnapshot> viewportSnapshot;
 };
 } // namespace orbelio

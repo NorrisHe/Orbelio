@@ -1,5 +1,6 @@
 #include "app_model.hpp"
 #include "camera_tools.hpp"
+#include "control_server.hpp"
 #include "vulkan_host.hpp"
 #include "window_placement.hpp"
 #include <viewport_item.hpp>
@@ -35,6 +36,11 @@ constexpr int screenMarginHeight = 100;
 
 struct Options {
     bool validation = false;
+    bool localInspection = false;
+    bool localCameraControl = false;
+    bool localViewportControl = false;
+    QString localSceneRoot;
+    QString localOutputRoot;
     bool automaticGpuPreview = false;
     std::size_t requestedGpuPreviewBytes = 0;
     orbelio::ModelLimits limits{};
@@ -124,6 +130,16 @@ Options parseOptions(QGuiApplication& app) {
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addOption({"validation", "Require the Khronos validation layer."});
+    parser.addOption({"local-inspection", "Enable the same-user read-only local control pipe."});
+    parser.addOption({"local-camera-control", "Enable the same-user local pipe with camera writes."});
+    parser.addOption({"local-viewport-control",
+                      "Enable the same-user local pipe with camera, rendering and timeline writes."});
+    parser.addOption({"local-scene-root",
+                      "Enable local viewport controls and authorize loading from this model directory.",
+                      "directory"});
+    parser.addOption({"local-output-root",
+                      "Authorize local viewport artifacts and file outputs in this directory.",
+                      "directory"});
     parser.addOption({"model", "Gaussian model path (default: bundled PlayCanvas guitar).", "path"});
     parser.addOption(
         {"input-budget-mib", "Input pool limit in MiB (default: available system memory).", "MiB"});
@@ -142,6 +158,17 @@ Options parseOptions(QGuiApplication& app) {
     parser.process(app);
     Options options{};
     options.validation = parser.isSet("validation");
+    options.localInspection = parser.isSet("local-inspection");
+    options.localCameraControl = parser.isSet("local-camera-control");
+    options.localViewportControl = parser.isSet("local-viewport-control");
+    options.localSceneRoot = parser.value("local-scene-root");
+    options.localOutputRoot = parser.value("local-output-root");
+    if (parser.isSet("local-output-root") && options.localOutputRoot.isEmpty()) {
+        throw std::invalid_argument("Local artifact control requires a directory");
+    }
+    if (parser.isSet("local-scene-root") && options.localSceneRoot.isEmpty()) {
+        throw std::invalid_argument("Local model control requires a directory");
+    }
     options.limits = modelLimits(parser);
     options.renderSettings = renderSettings(parser);
     options.renderSettings.gpuPreviewBytes = budgetOption(parser, "gpu-preview-mib", 0);
@@ -312,6 +339,7 @@ int runViewer(QGuiApplication& app, Options options) {
     orbelio::ViewportState viewport;
     viewport.setRenderSettings(options.renderSettings);
     orbelio::AppModel model(loader, viewport, cpuPool);
+    model.installGaussianEditor(ioExecutor, completions);
     model.setGpuName(host.deviceName());
     recordMemoryCeilings(model, ram, gpu, options, options.limits.gpuPreviewBytes);
     QObject::connect(&model, &orbelio::AppModel::renderSettingsChanged, &model, [&viewport] {
@@ -333,6 +361,22 @@ int runViewer(QGuiApplication& app, Options options) {
     QObject::connect(
         &model, &orbelio::AppModel::sceneChanged, cameraTools.get(), &orbelio::CameraTools::sceneChanged);
     connectViewport(model, *bridge);
+    std::unique_ptr<orbelio::ControlServer> inspection;
+    if (options.localInspection || options.localCameraControl || options.localViewportControl ||
+        !options.localSceneRoot.isEmpty() || !options.localOutputRoot.isEmpty()) {
+        inspection = std::make_unique<orbelio::ControlServer>(
+            model,
+            viewport,
+            *bridge,
+            ioExecutor,
+            completions,
+            orbelio::ControlServer::Permissions{.cameraWrites = options.localCameraControl,
+                                                .renderWrites = options.localViewportControl ||
+                                                                !options.localSceneRoot.isEmpty(),
+                                                .sceneRoot = options.localSceneRoot,
+                                                .outputRoot = options.localOutputRoot});
+        qInfo("Orbelio local inspection pipe: %s", qPrintable(inspection->endpoint()));
+    }
     showWindow(*view, model, *bridge, options.modelPath, *cameraTools);
     watchResources(model, host, options);
     const int result = app.exec();

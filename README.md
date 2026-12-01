@@ -46,6 +46,24 @@ Install Git and MSYS2 on Windows, then add the MinGW x64 `bin` directory to your
 
 For debugging, replace `Release` with `Debug` in both commands. Add `-Test` to the build command to run CTest.
 
+## Local MCP inspection
+
+Start the Viewer with `--local-inspection` and copy the `Orbelio-control-…` endpoint from its startup log. Build the stdio executable with `cargo build --release --locked --manifest-path src/apps/control/mcp/Cargo.toml`.
+
+Set the MCP client's command to `orbelio-mcp` and pass the endpoint name as its sole argument. Call `orbelio_list_instances` to obtain the instance ID, then use `orbelio_get_context` to find the current scene and viewport IDs. This profile exposes scene details and performance summaries over the same-user local connection. Start a new sidecar with the new endpoint when switching Viewer instances.
+
+`orbelio_get_context` reports the current control state and the latest GPU-completed viewport snapshot. The completed snapshot carries its own camera, render settings, time, physical dimensions, content version, and frame ID. The performance summary reports the snapshot ID of the frame it measured.
+
+For camera writes, start the Viewer with `--local-camera-control` and give the sidecar the resulting `Orbelio-camera-control-…` endpoint. Pass the current camera revision and a unique request ID to set, fit, or reset the camera. Poll `orbelio_get_operation` for the GPU-completed snapshot. Retries with the same parameters return the existing result while its operation is in the recent history.
+
+Use `--local-viewport-control` to also allow changing the Gaussian limits, attribute view, and attribute range. Pass the `renderRevision` reported by `orbelio_get_context` to `orbelio_set_render_settings`. The completed operation reports the resulting settings and frame.
+
+Use `--local-scene-root <directory>` to also enable opening and unloading scenes. The Viewer advertises this directory as the `models` root. Submit relative paths to single-file PLY, FDU4D, SPZ, Splat, or KSplat models. Opening completes on the first rendered model frame. Unloading completes when the renderer reports an empty scene. A pending open can be cancelled by operation ID.
+
+For a model with a timeline, use the same endpoint with `timelineRevision`. `orbelio_set_playback` acknowledges playing and loop changes when applied. `orbelio_seek` pauses playback and completes when the target frame reaches the requested readiness level. PLY sequences resolve a time to its source frame, while FDU evaluates at the clamped time.
+
+Add `--local-output-root <directory>` to enable PNG capture and camera JSON export. Pass the current completed `snapshotId` to capture or export. Pause playback before capturing. If the viewport advances before readback, fetch the latest completed snapshot and retry with a new request ID. Retrieve the result with `orbelio_get_artifact` using its artifact ID. The four most recent artifacts remain available until the Viewer exits. To also write a file, use the `artifacts` root ID and a relative `.png` or `.json` path. Existing files require explicit overwrite.
+
 ## Packaging
 
 ```powershell

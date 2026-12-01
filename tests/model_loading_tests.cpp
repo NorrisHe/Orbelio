@@ -1,9 +1,15 @@
 #include <app_model.hpp>
 #include <asset_reader.hpp>
+#include <gaussian_export.hpp>
+#include "fdu_fixture.hpp"
 #include <QCoreApplication>
+#include <QDataStream>
+#include <QDateTime>
+#include <QEventLoop>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
+#include <QSettings>
 #include <deque>
 #include <iostream>
 #include <stdexcept>
@@ -48,6 +54,7 @@ class CountingReader final : public orbelio::IAssetReader {
 public:
     QStringList paths;
     orbelio::QtAssetReader reader;
+    bool streams = false;
 
     orbelio::BytePool::Lease read(std::string_view asset,
                                   orbelio::BytePool& pool,
@@ -55,14 +62,24 @@ public:
         paths.append(QString::fromUtf8(asset.data(), qsizetype(asset.size())));
         return reader.read(asset, pool, limit);
     }
+
+    std::unique_ptr<orbelio::IAssetStream> openStream(std::string_view asset) override {
+        if (!streams) {
+            return {};
+        }
+        paths.append(QString::fromUtf8(asset.data(), qsizetype(asset.size())));
+        return reader.openStream(asset);
+    }
 };
 
 struct Fixture {
+    explicit Fixture(orbelio::ModelLimits limits = {}) : loader(worker, completions, reader, pool, limits) {}
+
     orbelio::BytePool pool{orbelio::SceneLoader::modelByteBudget};
     CountingReader reader;
     ManualExecutor worker;
     ManualExecutor completions;
-    orbelio::SceneLoader loader{worker, completions, reader, pool};
+    orbelio::SceneLoader loader;
     orbelio::ViewportState viewport;
     std::unique_ptr<orbelio::AppModel> model = std::make_unique<orbelio::AppModel>(loader, viewport, pool);
 
@@ -86,6 +103,387 @@ struct Fixture {
         require(model->loadState() == "Ready", "Model did not reach Ready");
     }
 };
+
+void selectionTracksPlyFrameAndKeepsFduIdentity() {
+    ManualExecutor worker;
+    ManualExecutor completions;
+    orbelio::ViewportState viewport;
+    orbelio::GaussianEditor editor(viewport, worker, completions);
+    const auto observe = [&] {
+        orbelio::FrameStats stats{};
+        stats.sceneVersion = viewport.sceneVersion();
+        stats.viewportWidth = 100;
+        stats.viewportHeight = 100;
+        editor.observeFrame(stats);
+    };
+    auto ply = std::make_shared<orbelio::StaticScene>();
+    ply->positions = {0, 0, 0};
+    ply->opacityLogits = {1};
+    viewport.setScene(ply);
+    viewport.setSequenceFrame(ply, 0);
+    observe();
+    editor.select({0, 0}, {1, 1}, 0, 0);
+    worker.runOne();
+    completions.runOne();
+    require(editor.count() == 1, "Current PLY frame was not selected");
+    const std::array translation{.25f, 0.f, 0.f};
+    require(editor.translate(.25, 0, 0) &&
+                viewport.frame(0, 100, 100).transforms->at(0).offset == translation,
+            "PLY translation was not published for the current frame");
+    editor.select({0, 0}, {1, 1}, 0, 0);
+    viewport.setSequenceFrame(ply, 1);
+    observe();
+    worker.runOne();
+    require(editor.count() == 0 && !editor.busy() && completions.tasks.empty(),
+            "A stale PLY query published results after changing frames");
+    require(!viewport.frame(0, 100, 100).transforms,
+            "An independent PLY frame inherited another frame's edit");
+    viewport.setSequenceFrame(ply, 0);
+    require(viewport.frame(0, 100, 100).transforms->at(0).offset == translation,
+            "Returning to an edited PLY frame lost its translation");
+
+    editor.reset();
+    auto fdu = std::make_shared<orbelio::Fdu4dScene>();
+    fdu->spatial.positions = {0, 0, 0};
+    fdu->spatial.opacityLogits = {1};
+    fdu->times = {0};
+    fdu->variances = {1};
+    fdu->velocities = {.5f, 0, 0};
+    viewport.setFdu4d(fdu);
+    observe();
+    editor.select({0, 0}, {1, 1}, 0, 0);
+    worker.runOne();
+    completions.runOne();
+    const auto before = editor.markers();
+    require(editor.translate(.25, 0, 0) && editor.markers() != before,
+            "FDU translation did not move its marker");
+    const auto translated = editor.markers();
+    viewport.setFduTime(.5);
+    observe();
+    require(editor.count() == 1 && !editor.markers().empty() && editor.markers() != translated &&
+                viewport.frame(0, 100, 100).transforms->at(0).offset == translation,
+            "FDU seek discarded the selected source identity or used its stale projected center");
+    const auto later = editor.markers();
+    editor.undo();
+    require(!viewport.frame(0, 100, 100).transforms && editor.markers() != later,
+            "Undo after FDU seek did not clear the source translation");
+    editor.redo();
+    require(editor.markers() == later, "Redo after an FDU seek did not restore the translated center");
+    require(editor.rotate(0, 0, 90) && editor.scale(2), "Could not transform the FDU selection");
+    viewport.setFduTime(1);
+    const std::array ids{std::size_t(0)};
+    const auto moved = orbelio::gaussianSelectionCentroid(viewport.frame(0, 100, 100), ids);
+    require(moved && std::abs((*moved)[0] - .5) < 1e-5 && std::abs((*moved)[1] - .5) < 1e-5,
+            "FDU source motion did not rotate and scale around the evaluated selection centroid");
+    observe();
+    const auto selectedBounds = editor.selectionBounds();
+    require(selectedBounds["minimum"] == selectedBounds["maximum"] &&
+                std::abs(selectedBounds["maximum"].toList().value(1).toDouble() - .5) < 1e-5,
+            "Inspector selection bounds did not include conditioned and edited geometry");
+    const auto committed = viewport.transforms(std::nullopt);
+    const auto gestureStart = editor.pivot();
+    const auto gestureEnd = gestureStart + QPointF(.1, 0);
+    require(editor.beginDrag(0, gestureStart), "Could not start an FDU translation handle");
+    editor.updateDrag(gestureEnd);
+    require(viewport.frame(0, 100, 100).transforms != committed &&
+                viewport.transforms(std::nullopt) == committed,
+            "Drag preview changed the committed FDU edit document");
+    viewport.setFduTime(.25);
+    require(viewport.frame(0, 100, 100).transforms == committed, "Preview leaked into a different FDU time");
+    editor.finishDrag(gestureEnd);
+    require(!editor.dragging() && viewport.transforms(std::nullopt) == committed,
+            "FDU seek allowed a stale gesture to commit");
+    require(editor.setOpacity(.5) && editor.hideSelection() && editor.markers().empty() &&
+                editor.canRestoreVisibility(),
+            "FDU hide did not suppress the selected source");
+    viewport.setFduTime(.75);
+    observe();
+    require(editor.markers().empty() && editor.deleteSelection() &&
+                viewport.transforms(std::nullopt)->at(0).visibility == orbelio::GaussianVisibility::Deleted,
+            "FDU hidden or deleted source did not persist after Seek");
+    editor.clear();
+    require(editor.restoreVisibility() && viewport.transforms(std::nullopt)->at(0).opacity == .5f &&
+                orbelio::gaussianSelectionCentroid(viewport.frame(0, 100, 100), ids),
+            "Restoring deleted FDU geometry lost its opacity or source transform");
+    editor.select({0, 0}, {1, 1}, 0, 0);
+    worker.runOne();
+    completions.runOne();
+    require(editor.cropToSelection() && editor.cropped(), "Could not crop the FDU source selection");
+    const auto crop = viewport.frame(0, 100, 100).crop;
+    viewport.setFduTime(.25);
+    observe();
+    require(crop && *crop == orbelio::GaussianCrop{0} && crop == viewport.frame(0, 100, 100).crop,
+            "FDU crop did not preserve source IDs over Seek");
+    editor.undo();
+    require(!viewport.frame(0, 100, 100).crop, "FDU crop could not be undone after Seek");
+}
+
+void fduInspectorMeasuresOnlyItsCurrentEditedTime() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath("bounds.fdu4d");
+    QFile source(path);
+    const auto fixtureBytes = fdu_fixture::model();
+    require(directory.isValid() && source.open(QIODevice::WriteOnly) &&
+                source.write(fixtureBytes.data(), qsizetype(fixtureBytes.size())) ==
+                    qsizetype(fixtureBytes.size()),
+            "Could not create FDU bounds fixture");
+    source.close();
+    Fixture fixture;
+    fixture.model->installGaussianEditor(fixture.worker, fixture.completions);
+    fixture.loadReady(path);
+    const auto processTimer = [&] {
+        QEventLoop loop;
+        QTimer timer;
+        timer.setSingleShot(true);
+        timer.setTimerType(Qt::PreciseTimer);
+        QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+        timer.start(180);
+        loop.exec();
+        require(!fixture.worker.tasks.empty(), "Inspector did not schedule bounds on the worker");
+    };
+    require(!fixture.model->inspector().contains("boundsMinimum"), "Unmeasured FDU used static bounds");
+    processTimer();
+    fixture.worker.runOne();
+    const auto initial = fixture.viewport.frame(0, 100, 100);
+    fixture.viewport.setFduTime(initial.fdu4d->endTime);
+    fixture.completeFrame();
+    fixture.completions.runOne();
+    require(!fixture.model->inspector().contains("boundsMinimum"),
+            "A delayed result published at the wrong time");
+    processTimer();
+    fixture.worker.runOne();
+    fixture.completions.runOne();
+    const auto prior = fixture.model->inspector();
+    require(prior.contains("boundsMinimum") && prior["hasStableIds"].toBool(),
+            "Inspector did not publish measured FDU source bounds");
+    const auto move = std::make_shared<orbelio::GaussianTransforms>();
+    move->emplace(0, orbelio::GaussianTransform{.offset = {3, 0, 0}});
+    fixture.viewport.setEdits(std::nullopt,
+                              {move, std::make_shared<orbelio::GaussianCrop>(orbelio::GaussianCrop{0})});
+    fixture.completeFrame();
+    require(!fixture.model->inspector().contains("boundsMinimum"), "Edited scene still advertised old range");
+    processTimer();
+    fixture.worker.runOne();
+    fixture.completions.runOne();
+    const auto changed = fixture.model->inspector();
+    const auto priorX = prior["boundsMinimum"].toList().value(0).toDouble();
+    const auto movedX = changed["boundsMinimum"].toList().value(0).toDouble();
+    require(changed.contains("boundsMinimum") && changed["boundsMinimum"] == changed["boundsMaximum"] &&
+                std::abs(movedX - priorX - 3.) < 1e-5,
+            "Inspector bounds did not follow the cropped and translated FDU source");
+}
+
+void gaussianPlyExportBakesEditsAndStreamsFduPages() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create export directory");
+    const auto input = directory.filePath("source.ply");
+    const auto output = directory.filePath("edited.ply");
+    require(QFile::copy(guitarPath, input), "Could not copy the export source");
+    Fixture fixture;
+    fixture.model->installGaussianEditor(fixture.worker, fixture.completions);
+    const auto exportFile = [&](const QString& path) {
+        require(fixture.model->exportGaussianPly(QUrl::fromLocalFile(path)), "Export was not scheduled");
+        fixture.worker.runOne();
+        fixture.completions.runOne();
+        return fixture.model->gaussianEditor()->exportStatus();
+    };
+    fixture.loadReady(input);
+    const auto source = fixture.viewport.content().scene;
+    auto edits = std::make_shared<orbelio::GaussianTransforms>();
+    edits->emplace(2,
+                   orbelio::GaussianTransform{.offset = {.25f, .5f, .75f}, .logScale = .1f, .opacity = .25f});
+    edits->emplace(8, orbelio::GaussianTransform{.visibility = orbelio::GaussianVisibility::Deleted});
+    edits->emplace(10, orbelio::GaussianTransform{.visibility = orbelio::GaussianVisibility::Hidden});
+    fixture.viewport.setEdits(
+        std::nullopt, {edits, std::make_shared<orbelio::GaussianCrop>(orbelio::GaussianCrop{2, 8, 10})});
+    require(exportFile(input).contains(QStringLiteral("失败")), "Export could overwrite its own source");
+    require(QFileInfo(input).size() == QFileInfo(guitarPath).size(), "Source PLY was changed");
+    require(exportFile(output) == QStringLiteral("模型已导出"), "Could not complete PLY export");
+    Fixture reopened;
+    reopened.loadReady(output);
+    const auto result = reopened.viewport.content().scene;
+    require(result->count() == 2 && result->opacityLogits[1] == -100.f &&
+                std::abs(result->opacityLogits[0] - std::log(1.f / 3.f)) < 1e-5 &&
+                std::abs(result->positions[0] - source->positions[6] * std::exp(.1f) - .25f) < 1e-6 &&
+                std::abs(result->logScales[0] - source->logScales[6] - .1f) < 1e-5 &&
+                result->sh0[0] == source->sh0[6],
+            "Exported geometry, opacity, cleanup or SH did not reopen faithfully");
+
+    const auto sequencePath = directory.filePath("export.gsseq");
+    QFile manifest(sequencePath);
+    const QByteArray sequence = R"({"schema":"orbelio.ply-sequence","version":1,"endTimeSeconds":1,)"
+                                R"("frames":[{"timestampSeconds":0,"path":"source.ply"}]})";
+    require(manifest.open(QIODevice::WriteOnly) && manifest.write(sequence) == sequence.size(),
+            "Could not create PLY sequence for export");
+    manifest.close();
+    orbelio::ModelLimits limits;
+    limits.plySequencePreview = true;
+    limits.gpuPreviewBytes = orbelio::ModelLimits::mebibyte;
+    Fixture ply(limits);
+    ply.reader.streams = true;
+    ply.model->installGaussianEditor(ply.worker, ply.completions);
+    ply.loadReady(sequencePath);
+    require(ply.viewport.content().scene->count() < guitarCount, "Sequence fixture did not use reduced PLY");
+    const auto framePath = directory.filePath("exported-frame.ply");
+    require(ply.model->exportGaussianPly(QUrl::fromLocalFile(framePath)),
+            "Current PLY frame export was not scheduled");
+    ply.worker.runOne();
+    ply.completions.runOne();
+    require(ply.model->gaussianEditor()->exportStatus() == QStringLiteral("模型已导出"),
+            "Could not export the full PLY frame");
+    reopened.loadReady(framePath);
+    require(reopened.viewport.gaussianCount() == guitarCount, "PLY frame export baked a reduced preview");
+
+    const auto fduPath = directory.filePath("paged.fdu4d");
+    const auto snapshot = directory.filePath("fdu-snapshot.ply");
+    const auto bytes = fdu_fixture::pagedModel();
+    QFile fduFile(fduPath);
+    require(fduFile.open(QIODevice::WriteOnly) &&
+                fduFile.write(bytes.data(), qsizetype(bytes.size())) == qsizetype(bytes.size()),
+            "Could not write paged FDU export fixture");
+    fduFile.close();
+    fixture.model->setGpuPreviewBytes(8 * orbelio::ModelLimits::mebibyte);
+    fixture.reader.streams = true;
+    fixture.loadReady(fduPath);
+    const auto fdu = fixture.viewport.content().fdu4d;
+    require(fdu && fdu->pageSource && fdu->count() < fdu->sourceCount(),
+            "FDU fixture did not use partial residency");
+    require(exportFile(snapshot) == QStringLiteral("模型已导出"), "Could not export all FDU pages");
+    reopened.loadReady(snapshot);
+    const auto baked = reopened.viewport.content().scene;
+    require(baked->count() == fdu->sourceCount() &&
+                std::abs(baked->positions[orbelio::FduPageSource::pageGaussians * 3] - 1.5f) < 1e-6,
+            "Export omitted a nonresident page or failed to condition its time");
+
+    auto shScene = std::make_shared<orbelio::StaticScene>();
+    shScene->shDegree = 1;
+    shScene->antialiased = true;
+    shScene->positions = {0, 0, 0};
+    shScene->opacityLogits = {1};
+    shScene->logScales = {-2, -3, -4};
+    shScene->rotations = {1, 0, 0, 0};
+    shScene->sh0 = {.25f, 1, -.25f};
+    shScene->shRest = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const auto harmonics = directory.filePath("harmonics.ply");
+    orbelio::FrameState harmonicFrame;
+    harmonicFrame.scene = shScene;
+    require(orbelio::exportGaussianPly(harmonics, {}, {}, harmonicFrame, {}, {}).isEmpty(),
+            "Could not export spherical harmonics");
+    reopened.loadReady(harmonics);
+    const auto harmonicResult = reopened.viewport.content().scene;
+    require(harmonicResult->shDegree == 1 && harmonicResult->antialiased &&
+                harmonicResult->sh0 == shScene->sh0 && harmonicResult->shRest == shScene->shRest,
+            "Export changed SH channel order or antialiasing metadata");
+    reopened.model->installGaussianEditor(reopened.worker, reopened.completions);
+    auto* editor = reopened.model->gaussianEditor();
+    orbelio::FrameStats seen;
+    seen.sceneVersion = reopened.viewport.sceneVersion();
+    seen.viewportWidth = seen.viewportHeight = 100;
+    editor->observeFrame(seen);
+    editor->select({0, 0}, {1, 1}, 0, 0);
+    reopened.worker.runOne();
+    reopened.completions.runOne();
+    require(editor->count() == 1 && editor->setBaseColor(.25, .5, .75) &&
+                editor->setShCoefficient(1, 18, 21, 24) && !editor->setShCoefficient(4, 0, 0, 0),
+            "SH editor did not respect the decoded degree and base color");
+    require(reopened.model->saveGaussianEditDocument(), "Could not save the SH edits");
+    reopened.loadReady(harmonics);
+    const auto editedHarmonics = directory.filePath("harmonics-edited.ply");
+    require(orbelio::exportGaussianPly(editedHarmonics, {}, {}, reopened.viewport.frame(0, 100, 100), {}, {})
+                .isEmpty(),
+            "Could not export the reloaded SH edits");
+    reopened.loadReady(editedHarmonics);
+    const auto edited = reopened.viewport.content().scene;
+    require(edited->sh0[0] == -.25f / orbelio::gaussianShDc && edited->sh0[1] == 0 &&
+                edited->sh0[2] == .25f / orbelio::gaussianShDc &&
+                edited->shRest == std::vector<float>{18, 21, 24, 4, 5, 6, 7, 8, 9},
+            "Saved SH overrides omitted or changed unedited coefficients on export");
+    auto outOfRange = std::make_shared<orbelio::GaussianTransforms>();
+    outOfRange->emplace(0, orbelio::GaussianTransform{.offset = {2e10f, 0, 0}});
+    harmonicFrame.transforms = outOfRange;
+    const auto previous = QFileInfo(harmonics).size();
+    require(!orbelio::exportGaussianPly(harmonics, {}, {}, harmonicFrame, {}, {}).isEmpty() &&
+                QFileInfo(harmonics).size() == previous,
+            "Invalid edited coordinates replaced an existing export");
+}
+
+void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create isolated edit directory");
+    const auto first = directory.filePath("first.ply");
+    const auto second = directory.filePath("second.ply");
+    const auto manifest = directory.filePath("sequence.gsseq");
+    require(QFile::copy(guitarPath, first) && QFile::copy(guitarPath, second), "Could not copy PLY fixtures");
+    QFile sequence(manifest);
+    const QByteArray contents =
+        R"({"schema":"orbelio.ply-sequence","version":1,"endTimeSeconds":2,)"
+        R"("frames":[{"timestampSeconds":0,"path":"first.ply"},{"timestampSeconds":1,"path":"second.ply"}]})";
+    require(sequence.open(QIODevice::WriteOnly) && sequence.write(contents) == contents.size(),
+            "Could not write PLY sequence fixture");
+    sequence.close();
+    const auto move = std::make_shared<orbelio::GaussianTransforms>();
+    move->emplace(14,
+                  orbelio::GaussianTransform{.offset = {.25f, -.5f, .75f},
+                                             .logScale = .5f,
+                                             .opacity = .25f,
+                                             .visibility = orbelio::GaussianVisibility::Deleted});
+    const auto originalSize = QFileInfo(first).size();
+    {
+        Fixture editor;
+        editor.loadReady(first);
+        editor.viewport.setTransforms(std::nullopt, move);
+        require(editor.model->gaussianEditsDirty() && editor.model->saveGaussianEditDocument() &&
+                    !editor.model->gaussianEditsDirty(),
+                "Static edits did not save");
+        editor.loadReady(manifest);
+        editor.viewport.setEdits(
+            1., {move, std::make_shared<orbelio::GaussianCrop>(orbelio::GaussianCrop{14, 55})});
+        require(editor.model->saveGaussianEditDocument(), "PLY frame edit did not save");
+    }
+    {
+        Fixture reopened;
+        reopened.loadReady(first);
+        require(reopened.viewport.frame(0, 100, 100).transforms &&
+                    *reopened.viewport.frame(0, 100, 100).transforms == *move &&
+                    !reopened.model->gaussianEditsDirty() && QFileInfo(first).size() == originalSize,
+                "Opening a fresh Viewer did not restore the static edit or changed the source");
+        reopened.viewport.setTransforms(std::nullopt, {});
+        require(reopened.model->saveGaussianEditDocument(), "Removing the last edit could not be saved");
+        reopened.loadReady(manifest);
+        require(!reopened.viewport.frame(0, 100, 100).transforms && reopened.viewport.transforms(1.) &&
+                    *reopened.viewport.transforms(1.) == *move,
+                "The saved PLY edit applied to the wrong frame");
+        require(!reopened.viewport.frame(0, 100, 100).crop && reopened.viewport.edits(1.).crop &&
+                    *reopened.viewport.edits(1.).crop == orbelio::GaussianCrop{14, 55},
+                "The saved crop did not preserve PLY frame identity");
+    }
+    QFile replaced(second);
+    require(replaced.open(QIODevice::Append) && replaced.write("\n") == 1, "Could not replace edited source");
+    replaced.close();
+    Fixture reopened;
+    reopened.loadReady(manifest);
+    require(!reopened.viewport.transforms(1.) && !reopened.model->gaussianEditStatus().isEmpty(),
+            "Edits were applied to a changed PLY source");
+    reopened.loadReady(first);
+    require(!reopened.viewport.content().edits && !reopened.model->gaussianEditsDirty(),
+            "A removed edit reappeared after reopening");
+    const QFileInfo source(first);
+    QFile oldEdits(first + ".orbelio-edits");
+    require(oldEdits.open(QIODevice::WriteOnly), "Could not write old edits fixture");
+    QDataStream stream(&oldEdits);
+    stream.setVersion(QDataStream::Qt_6_0);
+    stream.setFloatingPointPrecision(QDataStream::SinglePrecision);
+    stream << quint32(0x4f524245) << quint32(1) << source.size() << source.lastModified().toMSecsSinceEpoch()
+           << quint32(1) << quint32(0xffffffff) << source.size() << source.lastModified().toMSecsSinceEpoch()
+           << quint32(1) << quint32(14) << .25f << -.5f << .75f;
+    require(stream.status() == QDataStream::Ok, "Could not encode old translation");
+    oldEdits.close();
+    reopened.loadReady(first);
+    require(reopened.viewport.transforms(std::nullopt) &&
+                reopened.viewport.transforms(std::nullopt)->at(14) ==
+                    orbelio::GaussianTransform{.offset = {.25f, -.5f, .75f}},
+            "Version one translation did not survive the file format update");
+}
 
 void latestRequestWinsWithBoundedQueues() {
     Fixture fixture;
@@ -125,6 +523,89 @@ void failurePreservesSceneAndRetryResetsCamera() {
     require(fixture.model->gaussianCount() == bikerCount &&
                 fixture.viewport.frame(0, 1, 1).camera.yawDegrees == 0,
             "Retry failed or scene switching kept the previous camera");
+}
+
+void openingViewsPersistAndStayWithTheirModels() {
+    orbelio::CameraIntrinsics lens{800, 820, 400, 300, 800, 600};
+    orbelio::CameraView expected;
+    {
+        Fixture fixture;
+        fixture.loadReady(guitarPath);
+        auto camera = fixture.viewport.camera();
+        camera.orbit(31, -9);
+        camera.intrinsics = lens;
+        fixture.viewport.setCamera(camera);
+        require(fixture.model->saveOpeningCamera(), "Could not store calibrated opening camera");
+        expected = orbelio::cameraView(camera, 1500, 700);
+        fixture.loadReady(bikerPath);
+        require(!fixture.model->hasSavedOpeningCamera(), "Opening view was shared between models");
+        fixture.viewport.orbitCamera(-44, 5);
+        require(fixture.model->saveOpeningCamera(), "Could not store independent opening camera");
+    }
+    Fixture restarted;
+    restarted.model->loadModel(guitarPath);
+    restarted.completeRead();
+    const auto actual = orbelio::cameraView(restarted.viewport.camera(), 1500, 700);
+    require(actual.worldToCamera == expected.worldToCamera && actual.intrinsics == expected.intrinsics,
+            "Saved opening camera was not restored before the first renderer frame");
+    restarted.completeFrame();
+    require(restarted.model->clearOpeningCamera(), "Could not clear saved opening camera");
+    restarted.loadReady(guitarPath);
+    require(!restarted.model->hasSavedOpeningCamera() && restarted.viewport.camera().yawDegrees == 0,
+            "Clearing the saved camera did not restore automatic framing");
+    restarted.loadReady(bikerPath);
+    require(restarted.model->hasSavedOpeningCamera() && restarted.viewport.camera().yawDegrees == -44 &&
+                restarted.model->clearOpeningCamera(),
+            "Clearing one model changed the independent view of another model");
+}
+
+void fduUsesItsOpeningTimeAndFallsBackFromBadCameraData() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create FDU camera fixture directory");
+    const auto path = directory.filePath("motion.fdu4d");
+    QFile model(path);
+    const auto fdu = fdu_fixture::model();
+    require(model.open(QIODevice::WriteOnly) &&
+                model.write(fdu.data(), qsizetype(fdu.size())) == qsizetype(fdu.size()),
+            "Could not write FDU camera fixture");
+    model.close();
+    Fixture fixture;
+    fixture.loadReady(path);
+    require(fixture.viewport.camera().target == std::array{.875f, 0.f, 0.f},
+            "Opening framing ignored the FDU Gaussian position at start time");
+    QFile sidecar(path + ".camera.json");
+    constexpr auto authored =
+        R"({"schema":"orbelio.camera","version":1,"coordinates":"right/down/forward camera axes; world up is -Y","mode":"orbit","target":[1,2,3],"distance":2,"yawDegrees":22,"pitchDegrees":0,"rollDegrees":0,"verticalFieldOfViewDegrees":50,"sceneRadius":1,"projection":{"model":"pinhole","nearClip":0.01,"orthographicSpan":2}})";
+    require(sidecar.open(QIODevice::WriteOnly) && sidecar.write(authored) > 0,
+            "Could not write authored camera");
+    sidecar.close();
+    fixture.loadReady(path);
+    require(fixture.viewport.camera().yawDegrees == 22, "Authored camera did not override automatic framing");
+    fixture.viewport.orbitCamera(13, 0);
+    require(fixture.model->saveOpeningCamera(), "Could not save FDU camera override");
+    fixture.loadReady(path);
+    require(fixture.viewport.camera().yawDegrees == 35 && fixture.model->clearOpeningCamera(),
+            "User camera did not take priority over the authored camera");
+    fixture.loadReady(path);
+    require(fixture.viewport.camera().yawDegrees == 22, "Clearing did not restore the authored camera");
+    require(sidecar.open(QIODevice::WriteOnly | QIODevice::Truncate) && sidecar.write("broken") == 6,
+            "Could not corrupt authored camera fixture");
+    sidecar.close();
+    fixture.loadReady(path);
+    require(fixture.viewport.camera().target == std::array{.875f, 0.f, 0.f},
+            "Malformed camera did not fall back to FDU opening-time framing");
+    const auto edit = std::make_shared<orbelio::GaussianTransforms>();
+    edit->emplace(0, orbelio::GaussianTransform{.offset = {.125f, 0.f, 0.f}});
+    fixture.viewport.setTransforms(std::nullopt, edit);
+    require(fixture.model->saveGaussianEditDocument(), "Could not save FDU source edit");
+    Fixture reopened;
+    reopened.loadReady(path);
+    const auto initial = reopened.viewport.frame(0, 100, 100);
+    reopened.viewport.setFduTime(initial.fdu4d->endTime);
+    const auto later = reopened.viewport.frame(0, 100, 100);
+    require(initial.transforms && *initial.transforms == *edit &&
+                initial.timestampSeconds != later.timestampSeconds && initial.transforms == later.transforms,
+            "Fresh Viewer lost the saved FDU source edit after Seek");
 }
 
 void unloadInvalidatesReadAndQueuedResult() {
@@ -303,8 +784,17 @@ void deviceLossStopsPlaybackAndRejectsFurtherLoads() {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
+        QTemporaryDir settings;
+        require(settings.isValid(), "Could not create isolated camera settings directory");
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        selectionTracksPlyFrameAndKeepsFduIdentity();
+        fduInspectorMeasuresOnlyItsCurrentEditedTime();
+        gaussianPlyExportBakesEditsAndStreamsFduPages();
+        gaussianEditsSaveAndReopenWithTheirSourceFrames();
         latestRequestWinsWithBoundedQueues();
         failurePreservesSceneAndRetryResetsCamera();
+        openingViewsPersistAndStayWithTheirModels();
+        fduUsesItsOpeningTimeAndFallsBackFromBadCameraData();
         unloadInvalidatesReadAndQueuedResult();
         invalidDropSupersedesLoadingAndUnicodePathsWork();
         admissionAndBudgetsFailWithoutPoisoningTheSession();

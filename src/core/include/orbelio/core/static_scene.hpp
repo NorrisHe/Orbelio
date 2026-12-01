@@ -11,9 +11,12 @@ namespace orbelio {
 struct CenterBounds {
     std::array<float, 3> minimum{};
     std::array<float, 3> maximum{};
+    bool operator==(const CenterBounds&) const = default;
 };
 
 struct StaticScene {
+    static constexpr float coordinateLimit = 1e10f;
+    static constexpr float logScaleLimit = 40.f;
     MemoryBudget::Reservation memory;
     std::vector<float> positions;
     std::vector<float> rotations; // wxyz

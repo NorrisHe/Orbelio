@@ -8,30 +8,39 @@ namespace {
 constexpr double temporalCullWeight = .05;
 constexpr float culledOpacityLogit = -100.f;
 constexpr double sampleRoundingTolerance = 1e-9;
+}
 
-void evaluateGaussian(const Fdu4dScene& source, StaticScene& target, std::size_t index, double time) {
-    const auto input = sampledGaussian(index, source.count(), target.count());
+float evaluateFduGaussian(const Fdu4dScene& source,
+                          std::size_t input,
+                          double time,
+                          float sourceOpacityLogit,
+                          std::span<float, 3> position,
+                          std::span<float, 3> sh0,
+                          std::span<float> shRest,
+                          const GaussianShOverrides* harmonics) {
     const auto dt = time - source.times[input];
     const auto weight = std::exp(-.5 * dt * dt / source.variances[input]);
-    const auto alpha = weight / (1. + std::exp(-double(source.spatial.opacityLogits[input])));
-    target.opacityLogits[index] =
-        weight > temporalCullWeight ? detail::logit(float(alpha)) : culledOpacityLogit;
+    const auto alpha = weight / (1. + std::exp(-double(sourceOpacityLogit)));
+    std::copy_n(source.spatial.sh0.begin() + input * 3, 3, sh0.begin());
+    if (!shRest.empty()) {
+        std::copy_n(source.spatial.shRest.begin() + input * shRest.size(), shRest.size(), shRest.begin());
+    }
+    applyGaussianShOverrides(harmonics, sh0, shRest);
     for (std::size_t axis = 0; axis < 3; ++axis) {
-        target.positions[index * 3 + axis] =
+        position[axis] =
             float(source.spatial.positions[input * 3 + axis] + source.velocities[input * 3 + axis] * dt);
     }
-    const auto coefficients = (target.shDegree + 1) * (target.shDegree + 1);
+    const auto coefficientFloats = shRest.size() + 3;
     for (unsigned band = 0; band < source.temporalDegree; ++band) {
         const auto factor =
             float(std::cos(2 * std::numbers::pi * (band + 1) * dt / (source.endTime - source.startTime)));
-        const auto offset = (input * source.temporalDegree + band) * coefficients * 3;
-        for (std::size_t component = 0; component < coefficients * 3; ++component) {
-            auto& value = component < 3 ? target.sh0[index * 3 + component]
-                                        : target.shRest[index * (coefficients - 1) * 3 + component - 3];
+        const auto offset = (input * source.temporalDegree + band) * coefficientFloats;
+        for (std::size_t component = 0; component < coefficientFloats; ++component) {
+            auto& value = component < 3 ? sh0[component] : shRest[component - 3];
             value += source.temporalSh[offset + component] * factor;
         }
     }
-}
+    return weight > temporalCullWeight ? detail::logit(float(alpha)) : culledOpacityLogit;
 }
 
 double FduPageSource::selectionTime(double time) {
@@ -93,6 +102,52 @@ double Fdu4dScene::advance(double time, double delta, bool loop) const {
     return remainder >= endTime - time ? startTime + (remainder - (endTime - time)) : time + remainder;
 }
 
+std::optional<std::array<float, 3>> visibleFduCenter(const Fdu4dScene& scene,
+                                                     std::size_t point,
+                                                     double time,
+                                                     std::optional<float> opacityLogit) {
+    constexpr double alphaCutoff = .5 / 255.;
+    const auto dt = time - scene.times[point];
+    const auto weight = std::exp(-.5 * dt * dt / scene.variances[point]);
+    if (weight <= temporalCullWeight ||
+        weight / (1. + std::exp(-double(opacityLogit.value_or(scene.spatial.opacityLogits[point])))) <
+            alphaCutoff) {
+        return {};
+    }
+    std::array<float, 3> center{};
+    for (std::size_t axis = 0; axis < center.size(); ++axis) {
+        const auto index = point * center.size() + axis;
+        center[axis] = float(scene.spatial.positions[index] + scene.velocities[index] * dt);
+    }
+    return std::ranges::all_of(center, [](float v) { return std::isfinite(v); }) ? std::optional(center)
+                                                                                 : std::nullopt;
+}
+
+std::optional<CenterBounds> fduVisibleCenterBounds(const Fdu4dScene& scene,
+                                                   double time,
+                                                   std::stop_token stop) {
+    constexpr auto checkStopEvery = 4096uz;
+    std::optional<CenterBounds> bounds;
+    time = scene.clampTime(time);
+    for (std::size_t point = 0; point < scene.count(); ++point) {
+        if (point % checkStopEvery == 0 && stop.stop_requested()) {
+            return {};
+        }
+        const auto center = visibleFduCenter(scene, point, time);
+        if (!center) {
+            continue;
+        }
+        if (!bounds) {
+            bounds = CenterBounds{*center, *center};
+        }
+        for (std::size_t axis = 0; axis < center->size(); ++axis) {
+            bounds->minimum[axis] = std::min(bounds->minimum[axis], (*center)[axis]);
+            bounds->maximum[axis] = std::max(bounds->maximum[axis], (*center)[axis]);
+        }
+    }
+    return bounds;
+}
+
 StaticScene evaluateFdu4d(const Fdu4dScene& source, double time, std::size_t maxGaussians) {
     time = source.clampTime(time);
     detail::DecodeContext context{source.limits, source.resident, {}};
@@ -110,10 +165,17 @@ StaticScene evaluateFdu4d(const Fdu4dScene& source, double time, std::size_t max
     };
     copy(source.spatial.rotations, target.rotations, 4);
     copy(source.spatial.logScales, target.logScales, 3);
-    copy(source.spatial.sh0, target.sh0, 3);
-    copy(source.spatial.shRest, target.shRest, source.spatial.shRestCoefficients() * 3);
+    const auto rest = target.shRestCoefficients() * 3;
     for (std::size_t index = 0; index < count; ++index) {
-        evaluateGaussian(source, target, index, time);
+        const auto input = sampledGaussian(index, source.count(), count);
+        target.opacityLogits[index] =
+            evaluateFduGaussian(source,
+                                input,
+                                time,
+                                source.spatial.opacityLogits[input],
+                                std::span(target.positions).subspan(index * 3).first<3>(),
+                                std::span(target.sh0).subspan(index * 3).first<3>(),
+                                std::span(target.shRest).subspan(index * rest, rest));
     }
     detail::validateDecodedScene(target);
     target.center = source.spatial.center;

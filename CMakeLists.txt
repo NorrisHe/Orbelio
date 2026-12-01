@@ -20,7 +20,7 @@ if(ORBELIO_BUILD_VIEWER AND NOT ORBELIO_BUILD_VULKAN_RENDERER)
 endif()
 
 if(ORBELIO_BUILD_VIEWER)
-    find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 QuickDialogs2)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 QuickDialogs2)
     qt_standard_project_setup(REQUIRES 6.8)
 endif()
 if(ORBELIO_BUILD_VULKAN_RENDERER)

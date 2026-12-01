@@ -5,9 +5,10 @@ import QtQuick.Layouts
 Popup {
     id: dialog
     required property var editor
-    property bool png: false
+    property int formatIndex: 0
     signal cameraRequested()
     signal screenshotRequested()
+    signal gaussianPlyRequested()
     objectName: "exportDialog"
     width: Math.min(420, editor.width - 48)
     height: content.implicitHeight + 48
@@ -33,17 +34,25 @@ Popup {
             }
         }
         Repeater {
-            model: [false, true]
+            model: [
+                { name: "selectCameraExportButton", type: "JSON", glyph: "FloppyDisk", label: "相机参数 JSON" },
+                { name: "selectScreenshotButton", type: "PNG", glyph: "Camera", label: "视口 PNG" },
+                { name: "selectGaussianPlyButton", type: "PLY", glyph: "Cube",
+                  label: appModel.timeline.active ? "当前时间的高斯 PLY" : "高斯模型 PLY" }
+            ]
             UiButton {
-                required property bool modelData
-                objectName: modelData ? "selectScreenshotButton" : "selectCameraExportButton"
+                required property var modelData
+                required property int index
+                objectName: modelData.name
                 Layout.fillWidth: true; Layout.preferredHeight: 48
-                Layout.bottomMargin: modelData ? 20 : 9
-                text: modelData ? "PNG" : "JSON"
-                glyph: modelData ? "Camera" : "FloppyDisk"
-                outlined: true; selected: dialog.png === modelData
-                Accessible.name: modelData ? "视口 PNG" : "相机参数 JSON"
-                onClicked: dialog.png = modelData
+                Layout.bottomMargin: index === 2 ? 20 : 9
+                text: modelData.type === "PLY" ? modelData.label : modelData.type
+                glyph: modelData.glyph
+                outlined: true; selected: dialog.formatIndex === index
+                Accessible.name: modelData.label
+                enabled: index !== 2 || (appModel.gaussianEditor != null && appModel.loadState === "Ready" &&
+                                          !appModel.gaussianEditor.exporting && !appModel.gaussianEditor.dragging)
+                onClicked: dialog.formatIndex = index
             }
         }
         RowLayout {
@@ -53,9 +62,13 @@ Popup {
                 objectName: "saveExportButton"
                 text: "保存…"; primary: true
                 enabled: appModel.hasScene && !cameraTools.busy && !appModel.timeline.busy
+                         && (dialog.formatIndex !== 2 || (appModel.loadState === "Ready" &&
+                             !(appModel.gaussianEditor?.exporting ?? true) &&
+                             !(appModel.gaussianEditor?.dragging ?? true)))
                 onClicked: {
                     dialog.close()
-                    if (dialog.png) dialog.screenshotRequested()
+                    if (dialog.formatIndex === 2) dialog.gaussianPlyRequested()
+                    else if (dialog.formatIndex === 1) dialog.screenshotRequested()
                     else dialog.cameraRequested()
                 }
             }

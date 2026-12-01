@@ -35,6 +35,12 @@ public:
     }
 
     void setFrame(const FrameState& state, const QRectF& rect) {
+        if (!snapshotSerial_ || state.sceneVersion != state_.sceneVersion || state.camera != state_.camera ||
+            state.renderSettings != state_.renderSettings ||
+            state.timestampSeconds != state_.timestampSeconds || state.width != state_.width ||
+            state.height != state_.height) {
+            snapshotSerial_ = bridge_->nextSnapshotSerial();
+        }
         state_ = state;
         setRect(rect);
         setSourceRect(0, 0, state.width, state.height);
@@ -58,6 +64,7 @@ private:
             return;
         }
         failed_ = false;
+        renderSerial_ = bridge_ ? bridge_->nextRenderSerial() : 0;
         presentationInterval_.reset();
         presentationQueued_ = false;
         window_->beginExternalCommands();
@@ -97,6 +104,8 @@ private:
         report.frame.sceneVersion = state_.sceneVersion;
         report.frame.viewportWidth = state_.width;
         report.frame.viewportHeight = state_.height;
+        report.viewportSnapshot = ViewportSnapshot{
+            snapshotSerial_, state_.camera, state_.renderSettings, state_.timestampSeconds, renderSerial_};
         report.frame.failure = RenderFailure::Other;
         if (const auto* vulkan = dynamic_cast<const VulkanError*>(&error)) {
             if (vulkan->result() == VK_ERROR_DEVICE_LOST) {
@@ -144,6 +153,11 @@ private:
         try {
             auto report = renderer_->finishFrame();
             report.frame.presentationIntervalMs = presentationInterval_;
+            report.viewportSnapshot = ViewportSnapshot{snapshotSerial_,
+                                                       state_.camera,
+                                                       state_.renderSettings,
+                                                       state_.timestampSeconds,
+                                                       renderSerial_};
             publish(std::move(report));
         } catch (const std::exception& error) {
             failFrame(error);
@@ -171,6 +185,8 @@ private:
     QPointer<ViewportBridge> bridge_;
     std::shared_ptr<const IVulkanRendererFactory> rendererFactory_;
     FrameState state_{};
+    std::uint64_t snapshotSerial_ = 0;
+    std::uint64_t renderSerial_ = 0;
     std::unique_ptr<IVulkanRenderer> renderer_;
     std::unique_ptr<QSGTexture> texture_;
     std::optional<std::chrono::steady_clock::time_point> previousPresentation_;

@@ -8,7 +8,7 @@ namespace orbelio {
 
 class NativeSceneUpload {
 public:
-    enum class Change { None, Time, Upload };
+    enum class Change { None, Time, Upload, Edit };
     static constexpr std::size_t pageGaussians = 65'536;
 
     NativeSceneUpload(VmaAllocator allocator, NativeBufferCounts& counts);
@@ -35,11 +35,13 @@ public:
 
     bool limitedPreview() const { return !previewSources_.empty(); }
 
+    const auto& cropMask() const { return cropMask_; }
+
     std::size_t residentPages() const;
 
     std::uint64_t evictions() const { return evictions_; }
 
-    std::size_t stagingBytes() const { return staging_.capacity; }
+    std::size_t stagingBytes() const { return staging_.capacity + editStaging_.capacity; }
 
     std::size_t requiredModelBytes() const { return uploadedCount_ * bytesPerGaussian(); }
 
@@ -57,14 +59,20 @@ private:
     std::array<std::size_t, 3> strides() const;
     std::size_t bytesPerGaussian() const;
     void updatePreview(std::vector<std::size_t> sources);
+    void updateCrop(std::shared_ptr<const GaussianCrop> crop);
     std::size_t nextMissingPage(std::size_t begin, std::size_t end) const;
     std::pair<std::size_t, std::size_t> uploadRange(std::size_t end) const;
     std::size_t previewUploadEnd() const;
     std::size_t positionStride() const;
     std::size_t harmonicStride() const;
-    void packPosition(std::byte* output, std::size_t source) const;
-    void packOrientation(std::byte* output, std::size_t source) const;
-    void packHarmonics(std::byte* output, std::size_t source) const;
+    std::size_t decodedIndex(std::size_t slot) const;
+    std::size_t sourceIndex(std::size_t decoded) const;
+    void prepareEdits(std::size_t end);
+    void recordEdits(VkCommandBuffer command);
+    const GaussianTransform* transformFor(std::size_t source) const;
+    void packPosition(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
+    void packOrientation(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
+    void packHarmonics(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
     void packUpload(std::size_t first, std::size_t end);
     void copyPage(VkCommandBuffer command, std::size_t first, std::size_t batch, std::size_t end) const;
     void destroyPage(Page& page);
@@ -75,6 +83,19 @@ private:
     std::vector<Page> pages_;
     std::vector<std::size_t> previewSources_;
     NativeBuffer staging_;
+    NativeBuffer editStaging_;
+    std::vector<std::size_t> editSlots_;
+
+    struct ShEdit {
+        std::size_t slot;
+        unsigned coefficient;
+    };
+
+    std::vector<ShEdit> shEdits_;
+    std::shared_ptr<const GaussianTransforms> transforms_;
+    std::shared_ptr<const GaussianTransforms> uploadedTransforms_;
+    std::shared_ptr<const GaussianCrop> crop_;
+    std::shared_ptr<const std::vector<std::uint32_t>> cropMask_;
     std::shared_ptr<const StaticScene> scene_;
     GaussianTemporalView temporal_;
     std::size_t requestedCount_ = 0;

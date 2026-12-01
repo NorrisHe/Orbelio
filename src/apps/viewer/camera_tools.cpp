@@ -26,6 +26,8 @@ QJsonObject projectionDocument(const CameraState& camera, const CameraView& view
             {"orthographicSpan", camera.orthographicSpan}};
 }
 
+}
+
 QByteArray cameraDocument(const CameraState& camera, std::uint32_t width, std::uint32_t height) {
     const auto view = cameraView(camera, width, height);
     const bool calibrated = camera.intrinsics || camera.projection != CameraProjection::Perspective ||
@@ -58,6 +60,7 @@ QByteArray cameraDocument(const CameraState& camera, std::uint32_t width, std::u
         .toJson();
 }
 
+namespace {
 QString writeDocument(const QString& path, const QByteArray& document) {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(document) != document.size() || !file.commit()) {
@@ -191,6 +194,10 @@ void CameraTools::exportCamera(const QUrl& destination) {
 
 void CameraTools::saveScreenshot(const QUrl& destination) {
     if (!beginWrite(destination)) {
+        return;
+    }
+    if (viewport_.captureRequestId()) {
+        finishWrite("A viewport capture is already pending");
         return;
     }
     if (!width_ || !height_ || std::size_t(width_) * height_ > maximumScreenshotBytes / rgbaChannels) {

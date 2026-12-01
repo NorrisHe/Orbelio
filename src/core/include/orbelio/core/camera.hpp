@@ -14,6 +14,7 @@ struct CameraIntrinsics {
     float cy = 0;
     std::uint32_t width = 1;
     std::uint32_t height = 1;
+    bool operator==(const CameraIntrinsics&) const = default;
 };
 
 struct CameraState {
@@ -32,6 +33,7 @@ struct CameraState {
     float orthographicSpan = 2.5f;
     float nearClip = .01f;
     std::optional<float> farClip;
+    bool operator==(const CameraState&) const = default;
 
     void fit(const std::array<float, 3>& center, float radius);
     void reset(const std::array<float, 3>& center, float radius);

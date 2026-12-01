@@ -13,7 +13,11 @@ ViewportBridge::ViewportBridge(ViewportState& state,
 
 FrameState ViewportBridge::frame(double time, std::uint32_t width, std::uint32_t height) const {
     // Read only at Qt's blocked-GUI sync boundary.
-    return state_.frame(time, width, height);
+    auto snapshot = state_.frame(time, width, height);
+    if (snapshot.scene && !state_.content().sequenceTime) {
+        snapshot.timestampSeconds = 0;
+    }
+    return snapshot;
 }
 
 void ViewportBridge::publish(FrameReport report, std::string error) {

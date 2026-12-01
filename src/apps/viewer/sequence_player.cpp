@@ -103,6 +103,7 @@ void SequencePlayer::activate(std::shared_ptr<const PlySequence> sequence,
 }
 
 void SequencePlayer::setLooping(bool enabled) {
+    commandRevision_ += looping_ != enabled;
     looping_ = enabled;
     Q_EMIT changed();
 }
@@ -120,6 +121,7 @@ void SequencePlayer::activateFdu4d(std::shared_ptr<const Fdu4dScene> scene) {
 }
 
 void SequencePlayer::setPlaying(bool enabled) {
+    const bool wasPlaying = playing();
     if (enabled && active() && !suspended_ && error_.isEmpty()) {
         cancelSeek();
         if (requestedTime_ >= endTime()) {
@@ -135,12 +137,21 @@ void SequencePlayer::setPlaying(bool enabled) {
     } else {
         timer_.stop();
     }
+    commandRevision_ += wasPlaying != playing();
     Q_EMIT changed();
+}
+
+double SequencePlayer::seekFrameTime(double time) const {
+    if (fdu4d_) {
+        return fdu4d_->clampTime(time);
+    }
+    return sequence_ ? sequence_->frames[sequence_->frameAt(sequence_->clampTime(time))].timestampSeconds : 0;
 }
 
 void SequencePlayer::seek(double seconds) {
     setPlaying(false);
     if (active() && !suspended_ && std::isfinite(seconds)) {
+        ++commandRevision_;
         const bool retry = !error_.isEmpty();
         error_.clear();
         const auto target = fdu4d_ ? fdu4d_->clampTime(seconds) : sequence_->clampTime(seconds);
@@ -604,7 +615,7 @@ void SequencePlayer::restorePendingFrame() {
         return;
     }
     if (!pending_->visible) {
-        viewport_.restoreContent(pending_->previous);
+        viewport_.restoreContent(pending_->previous, true);
     }
     pending_.reset();
 }

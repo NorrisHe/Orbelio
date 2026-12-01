@@ -1,9 +1,12 @@
 #include "app_model.hpp"
+#include "gaussian_edit_file.hpp"
+#include "opening_camera.hpp"
 #include <QPointer>
 #include <QFileInfo>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <numeric>
 
 namespace orbelio {
 namespace {
@@ -29,6 +32,60 @@ AppModel::~AppModel() {
     }
 }
 
+void AppModel::installGaussianEditor(IExecutor& worker, IExecutor& completions) {
+    gaussianEditor_ = std::make_unique<GaussianEditor>(viewport_, worker, completions);
+    connect(this, &AppModel::sceneChanged, gaussianEditor_.get(), &GaussianEditor::reset);
+    connect(gaussianEditor_.get(), &GaussianEditor::boundsChanged, this, &AppModel::inspectorChanged);
+    connect(gaussianEditor_.get(), &GaussianEditor::renderRequested, this, &AppModel::frameRequested);
+    connect(gaussianEditor_.get(), &GaussianEditor::renderRequested, this, [this] {
+        gaussianEditStatus_.clear();
+        Q_EMIT changed();
+    });
+}
+
+bool AppModel::gaussianEditsDirty() const {
+    const auto current = viewport_.content().edits;
+    return current != savedGaussianEdits_ &&
+           (!current || !savedGaussianEdits_ || *current != *savedGaussianEdits_);
+}
+
+bool AppModel::saveGaussianEditDocument() {
+    if (loadState_ != LoadState::Ready || !gaussianEditsDirty()) {
+        return false;
+    }
+    const auto current = viewport_.content().edits;
+    const auto error = saveGaussianEdits(modelPath_, sequencePlayer_.plySequence(), current.get());
+    if (error.isEmpty()) {
+        savedGaussianEdits_ = current;
+        gaussianEditStatus_ = QStringLiteral("编辑已保存");
+    } else {
+        gaussianEditStatus_ = QStringLiteral("保存编辑失败：") + error;
+    }
+    Q_EMIT changed();
+    return error.isEmpty();
+}
+
+bool AppModel::exportGaussianPly(const QUrl& destination) {
+    if (!gaussianEditor_ || gaussianEditor_->exporting() || gaussianEditor_->dragging() ||
+        loadState_ != LoadState::Ready || sequencePlayer_.playing() || sequencePlayer_.busy() ||
+        !destination.isLocalFile()) {
+        return false;
+    }
+    QStringList sources{modelPath_};
+    if (const auto* sequence = sequencePlayer_.plySequence()) {
+        sources.reserve(qsizetype(sequence->frames.size()) + 1);
+        for (const auto& entry : sequence->frames) {
+            sources.append(QString::fromStdString(entry.asset));
+        }
+    }
+    const auto frameAsset = sequencePlayer_.frameAsset();
+    gaussianEditor_->exportPly(destination.toLocalFile(),
+                               std::move(sources),
+                               frameAsset.isEmpty() ? modelPath_ : frameAsset,
+                               sceneLoader_.exportReader());
+    return true;
+}
+
 QString AppModel::modelName() const {
     return modelPath_.isEmpty() ? QStringLiteral("No model") : QFileInfo(modelPath_).fileName();
 }
@@ -47,13 +104,30 @@ QVariantMap AppModel::inspector() const {
         {"gaussians", qulonglong(content.fdu4d ? content.fdu4d->sourceCount() : spatial->sourceCount())},
         {"shDegree", spatial->shDegree},
         {"representation", content.fdu4d ? "FDU 4DGS" : "Static 3DGS"},
-        {"hasStableIds", false},
-        {"boundsUnavailableReason",
-         content.fdu4d ? "Dynamic bounds have not been measured" : "No decoded bounds"}};
-    if (!content.fdu4d && spatial->centerBounds) {
-        const auto& bounds = *spatial->centerBounds;
+        {"hasStableIds", bool(content.fdu4d)}};
+    std::optional<CenterBounds> centerBounds;
+    if (GaussianEditor::needsBoundsMeasurement(content)) {
+        const auto* measurement = gaussianEditor_ ? gaussianEditor_->measuredBounds(content) : nullptr;
+        if (measurement) {
+            centerBounds = measurement->bounds;
+            if (!centerBounds) {
+                result["boundsUnavailableReason"] = QStringLiteral("当前范围没有可见中心");
+            }
+        } else {
+            result["boundsUnavailableReason"] = QStringLiteral("正在测量当前范围");
+        }
+    } else {
+        centerBounds = spatial->centerBounds;
+        if (!centerBounds) {
+            result["boundsUnavailableReason"] = QStringLiteral("没有解码中心");
+        }
+    }
+    if (centerBounds) {
+        const auto& bounds = *centerBounds;
         result["boundsMinimum"] = QVariantList{bounds.minimum[0], bounds.minimum[1], bounds.minimum[2]};
         result["boundsMaximum"] = QVariantList{bounds.maximum[0], bounds.maximum[1], bounds.maximum[2]};
+        const auto sourceCount = content.fdu4d ? content.fdu4d->sourceCount() : spatial->sourceCount();
+        result["boundsPartial"] = spatial->count() < sourceCount;
     }
     if (!previousScene_ && sequencePlayer_.active()) {
         result["representation"] = content.fdu4d ? "FDU 4DGS" : "PLY Sequence";
@@ -77,7 +151,18 @@ void AppModel::setAttributeView(int value) {
 }
 
 bool AppModel::setAttributeRange(double minimum, double maximum) {
-    auto settings = viewport_.renderSettings();
+    return applyRenderControls(viewport_.renderSettings(), std::pair{minimum, maximum});
+}
+
+bool AppModel::applyRenderControls(RenderSettings settings, std::optional<std::pair<double, double>> range) {
+    if (!range) {
+        const auto [minimum, maximum] = attributeRanges_[std::size_t(settings.attributeView)];
+        settings.attributeMinimum = minimum;
+        settings.attributeMaximum = maximum;
+        setRenderSettings(settings);
+        return true;
+    }
+    const auto [minimum, maximum] = *range;
     if (!std::isfinite(minimum) || !std::isfinite(maximum) || minimum >= maximum ||
         std::abs(minimum) > std::numeric_limits<float>::max() ||
         std::abs(maximum) > std::numeric_limits<float>::max() ||
@@ -124,6 +209,9 @@ void AppModel::restoreLastScene() {
     viewport_.restoreContent(previousScene_->content);
     viewport_.setCamera(previousScene_->camera);
     modelPath_ = previousScene_->path;
+    savedGaussianEdits_ = previousScene_->savedEdits;
+    gaussianEditStatus_ = previousScene_->editStatus;
+    hasSavedOpeningCamera_ = savedOpeningCamera(modelPath_).has_value();
     previousScene_.reset();
     sequencePlayer_.resume();
     resetMeasurements();
@@ -226,7 +314,11 @@ void AppModel::completeModelLoad(const QString& path, SceneLoadResult result) {
         performance_.clear();
         lastUiRefresh_ = {};
         if (!previousScene_) {
-            previousScene_ = DisplayedScene{viewport_.content(), viewport_.camera(), modelPath_};
+            previousScene_ = DisplayedScene{viewport_.content(),
+                                            viewport_.camera(),
+                                            modelPath_,
+                                            savedGaussianEdits_,
+                                            gaussianEditStatus_};
         }
         if (result.fdu4d) {
             viewport_.setFdu4d(std::move(result.fdu4d));
@@ -239,6 +331,11 @@ void AppModel::completeModelLoad(const QString& path, SceneLoadResult result) {
                                        pendingSequence_->frames.front().timestampSeconds);
         }
         modelPath_ = path;
+        auto edits = loadGaussianEdits(path, pendingSequence_.get(), viewport_.gaussianCount());
+        viewport_.setEditDocument(edits.document);
+        savedGaussianEdits_ = std::move(edits.document);
+        gaussianEditStatus_ = std::move(edits.error);
+        applyOpeningCamera(result.openingBounds);
         uploadPendingVersion_ = viewport_.sceneVersion();
         ioStatus_ = "Preparing " + modelName() + " for display...";
         Q_EMIT sceneLoaded(result.ioMilliseconds);
@@ -249,6 +346,44 @@ void AppModel::completeModelLoad(const QString& path, SceneLoadResult result) {
     }
     Q_EMIT changed();
 }
+
+void AppModel::applyOpeningCamera(const std::optional<CenterBounds>& bounds) {
+    const auto saved = savedOpeningCamera(modelPath_);
+    hasSavedOpeningCamera_ = saved.has_value();
+    if (saved) {
+        viewport_.setCamera(*saved);
+        return;
+    }
+    if (const auto authored = authoredOpeningCamera(modelPath_)) {
+        viewport_.setCamera(*authored);
+        return;
+    }
+    if (bounds) {
+        std::array<float, 3> center{};
+        std::array<double, 3> span{};
+        for (std::size_t axis = 0; axis < center.size(); ++axis) {
+            center[axis] = std::midpoint(bounds->minimum[axis], bounds->maximum[axis]);
+            span[axis] = double(bounds->maximum[axis]) - bounds->minimum[axis];
+        }
+        auto camera = viewport_.camera();
+        camera.fit(center, float(.5 * std::hypot(span[0], span[1], span[2])));
+        viewport_.setCamera(camera);
+    }
+}
+
+bool AppModel::updateOpeningCamera(const std::optional<CameraState>& camera) {
+    if (loadState_ != LoadState::Ready || !viewport_.hasScene() ||
+        !setSavedOpeningCamera(modelPath_, camera)) {
+        return false;
+    }
+    hasSavedOpeningCamera_ = camera.has_value();
+    Q_EMIT changed();
+    return true;
+}
+
+bool AppModel::saveOpeningCamera() { return updateOpeningCamera(viewport_.camera()); }
+
+bool AppModel::clearOpeningCamera() { return updateOpeningCamera(std::nullopt); }
 
 void AppModel::loadModel(const QString& path) {
     if (deviceLost_) {
@@ -334,6 +469,9 @@ void AppModel::unloadModel() {
     previousScene_.reset();
     viewport_.setScene({});
     modelPath_.clear();
+    savedGaussianEdits_.reset();
+    gaussianEditStatus_.clear();
+    hasSavedOpeningCamera_ = false;
     loadState_ = LoadState::Empty;
     ioStatus_ = modelRead_ ? "Unloaded; cancelling the pending read" : "No model loaded";
     resetMeasurements();
@@ -341,6 +479,25 @@ void AppModel::unloadModel() {
     lastUiRefresh_ = {};
     Q_EMIT sceneChanged();
     Q_EMIT changed();
+}
+
+bool AppModel::cancelModelLoad(std::uint64_t generation) {
+    if (requestGeneration_ != generation || loadState_ != LoadState::Loading) {
+        return false;
+    }
+    ++requestGeneration_;
+    if (modelRead_) {
+        modelRead_->request_stop();
+    }
+    pendingRequest_.reset();
+    uploadPendingVersion_.reset();
+    pendingSequence_.reset();
+    restoreLastScene();
+    loadState_ = viewport_.hasScene() ? LoadState::Ready : LoadState::Empty;
+    ioStatus_ = "Model load cancelled";
+    Q_EMIT changed();
+    Q_EMIT frameRequested();
+    return true;
 }
 
 bool AppModel::finishSceneUpload(const FrameStats& frame) {
@@ -521,6 +678,12 @@ void AppModel::acceptFrame(const FrameReport& report, const QString& error) {
         return;
     }
     const bool sceneBecameReady = finishSceneUpload(frame);
+    if (gaussianEditor_) {
+        gaussianEditor_->observeFrame(frame);
+        if (loadState_ == LoadState::Ready && !previousScene_) {
+            gaussianEditor_->measureBounds(sequencePlayer_.confirmedContent());
+        }
+    }
     if (sequenceFrame == SequencePlayer::FrameAcceptance::Committed) {
         Q_EMIT inspectorChanged();
     }

@@ -37,6 +37,8 @@ public:
 
     bool active() const { return sequence_ || fdu4d_; }
 
+    const PlySequence* plySequence() const { return sequence_.get(); }
+
     bool playing() const { return timer_.isActive(); }
 
     bool looping() const { return looping_; }
@@ -51,6 +53,10 @@ public:
     }
 
     double requestedTime() const { return requestedTime_; }
+
+    std::uint64_t commandRevision() const { return commandRevision_; }
+
+    double seekFrameTime(double time) const;
 
     double frameTime() const {
         return fdu4d_ ? displayedTime_ : sequence_ ? sequence_->frames[displayedIndex_].timestampSeconds : 0;
@@ -195,6 +201,7 @@ private:
     std::uint64_t useSerial_ = 0;
     std::uint64_t generation_ = 0;
     double requestedTime_ = 0;
+    std::uint64_t commandRevision_ = 1;
     std::optional<PendingRead> read_;
     bool suspended_ = false;
     bool looping_ = false;

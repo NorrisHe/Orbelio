@@ -1,9 +1,10 @@
-add_library(orbelio_viewer_support STATIC app_model.cpp vulkan_host.cpp camera_tools.cpp sequence_player.cpp)
+add_library(orbelio_viewer_support STATIC app_model.cpp vulkan_host.cpp camera_tools.cpp sequence_player.cpp opening_camera.cpp gaussian_editor.cpp gaussian_edit_file.cpp gaussian_export.cpp)
 target_include_directories(orbelio_viewer_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(orbelio_viewer_support PUBLIC orbelio_qt orbelio_vulkan Qt6::QuickControls2)
 
-qt_add_executable(orbelio_viewer main.cpp)
-target_link_libraries(orbelio_viewer PRIVATE orbelio_viewer_support)
+qt_add_executable(orbelio_viewer main.cpp ../control/control_server.cpp)
+target_include_directories(orbelio_viewer PRIVATE ../control)
+target_link_libraries(orbelio_viewer PRIVATE orbelio_viewer_support Qt6::Network)
 set(viewer_icon_names Cube Camera CaretDown FrameCorners ArrowCounterClockwise ArrowClockwise
     ArrowSquareOut Pulse BookmarkSimple Trash X FloppyDisk Check Eye EyeSlash Play Pause SkipBack SkipForward)
 set(viewer_icons assets/icons/LICENSE)

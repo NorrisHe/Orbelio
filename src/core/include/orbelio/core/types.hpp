@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <optional>
 #include <memory>
+#include <map>
 #include "static_scene.hpp"
 #include "fdu4d_scene.hpp"
 #include "camera.hpp"
 #include "render_settings.hpp"
+#include "gaussian_transform.hpp"
 #include <vector>
 
 namespace orbelio {
@@ -28,6 +30,21 @@ struct FrameCapture {
     std::vector<float> normals;
 };
 
+using GaussianTransforms = std::map<std::size_t, GaussianTransform>;
+using GaussianCrop = std::vector<std::size_t>;
+
+struct GaussianEditLayer {
+    std::shared_ptr<const GaussianTransforms> transforms;
+    std::shared_ptr<const GaussianCrop> crop;
+
+    std::size_t size() const { return (transforms ? transforms->size() : 0) + (crop ? crop->size() : 0); }
+
+    bool operator==(const GaussianEditLayer&) const = default;
+};
+
+using GaussianEditDocument = std::map<std::optional<double>, GaussianEditLayer>;
+inline constexpr std::size_t gaussianEditPointLimit = 1'048'576;
+
 struct FrameState {
     std::shared_ptr<const StaticScene> scene;
     std::shared_ptr<const Fdu4dScene> fdu4d;
@@ -40,6 +57,8 @@ struct FrameState {
     std::uint32_t width = 1;
     std::uint32_t height = 1;
     RenderSettings renderSettings;
+    std::shared_ptr<const GaussianTransforms> transforms;
+    std::shared_ptr<const GaussianCrop> crop;
 };
 
 struct PoolStats {

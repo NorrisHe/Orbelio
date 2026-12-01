@@ -7,6 +7,11 @@ ColumnLayout {
     required property var editor
     readonly property var info: appModel.inspector
     readonly property bool rangeEditable: appModel.attributeView === 1 || appModel.attributeView === 3
+    readonly property bool editReady: appModel.loadState === "Ready" &&
+                                     !(editor.gaussianSelection?.busy ?? false) &&
+                                     !(editor.gaussianSelection?.dragging ?? false)
+    readonly property bool selectionEditable: editReady && (editor.gaussianSelection?.count ?? 0) > 0
+    readonly property int shDegree: panel.info.shDegree ?? 0
     property bool invalidRange: false
     spacing: 16
     objectName: "inspectorPanel"
@@ -24,6 +29,163 @@ ColumnLayout {
     }
     Component.onCompleted: syncRange()
     Connections { target: appModel; function onRenderSettingsChanged() { panel.syncRange() } }
+    ColumnLayout {
+        visible: (editor.selectionMode ?? false) && (editor.gaussianSelection ?? null) !== null
+        Layout.fillWidth: true
+        RowLayout {
+            Layout.fillWidth: true
+            Text {
+                objectName: "gaussianSelectionCount"
+                text: "已选 " + (editor.gaussianSelection?.count ?? 0)
+                color: editor.ink
+                Layout.fillWidth: true
+            }
+            UiButton {
+                objectName: "clearGaussianSelectionButton"
+                text: "清空"
+                enabled: (editor.gaussianSelection?.count ?? 0) > 0 || (editor.gaussianSelection?.busy ?? false)
+                onClicked: editor.gaussianSelection.clear()
+            }
+        }
+        Text {
+            text: panel.info.format === "FDU 4DGS" ? "FDU 源高斯" : panel.info.frameIndex != null ? "当前帧" : "静态模型"
+            color: editor.muted
+        }
+        Text {
+            text: editor.gaussianSelection?.error || (editor.gaussianSelection?.busy ? "正在选择…" : "")
+            visible: text.length > 0
+            color: editor.muted
+        }
+        ComboBox {
+            id: transformMode
+            objectName: "gaussianTransformMode"
+            Layout.fillWidth: true
+            model: ["世界坐标平移", "绕选区中心旋转", "绕选区中心等比缩放", "不透明度", "基础颜色（线性 RGB）"]
+                   .concat(panel.shDegree > 0 ? ["方向性 SH"] : [])
+            Accessible.name: "选区变换"
+            onActivated: {
+                for (let i = 0; i < translationFields.count; ++i)
+                    translationFields.itemAt(i).clear()
+            }
+        }
+        ComboBox {
+            id: shCoefficient
+            objectName: "gaussianShCoefficient"
+            visible: transformMode.currentIndex === 5
+            Layout.fillWidth: true
+            Accessible.name: "SH 系数"
+            model: {
+                const indices = []
+                for (let i = 1; i < (panel.shDegree + 1) ** 2; ++i)
+                    indices.push("SH " + i)
+                return indices
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Repeater {
+                id: translationFields
+                model: ["X", "Y", "Z"]
+                TextField {
+                    required property string modelData
+                    required property int index
+                    objectName: "gaussianTranslation" + modelData
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: transformMode.currentIndex < 2 || transformMode.currentIndex >= 4 || index === 0
+                    placeholderText: transformMode.currentIndex === 3 ? "不透明度 0–1" :
+                                     transformMode.currentIndex === 2 ? "倍率" :
+                                     transformMode.currentIndex === 1 ? modelData + "°" :
+                                     transformMode.currentIndex >= 4 ? ["R", "G", "B"][index] : modelData
+                    Accessible.name: placeholderText
+                }
+            }
+        }
+        UiButton {
+            objectName: "applyGaussianTranslationButton"
+            text: ["应用平移", "应用旋转", "应用缩放", "应用不透明度", "应用颜色", "应用 SH"][transformMode.currentIndex]
+            enabled: panel.selectionEditable &&
+                     (transformMode.currentIndex < 3 || (translationFields.itemAt(0)?.text.trim() ?? "") !== "") &&
+                     (transformMode.currentIndex < 4 || ((translationFields.itemAt(1)?.text.trim() ?? "") !== "" &&
+                                                          (translationFields.itemAt(2)?.text.trim() ?? "") !== "")) &&
+                     (transformMode.currentIndex !== 5 || shCoefficient.currentIndex >= 0)
+            onClicked: {
+                const fields = [translationFields.itemAt(0), translationFields.itemAt(1), translationFields.itemAt(2)]
+                const values = fields.map(field => Number(field.text))
+                const selection = editor.gaussianSelection
+                const success = transformMode.currentIndex === 5 ?
+                                    selection.setShCoefficient(shCoefficient.currentIndex + 1, ...values) :
+                                transformMode.currentIndex === 4 ? selection.setBaseColor(...values) :
+                                transformMode.currentIndex === 3 ? selection.setOpacity(values[0]) :
+                                transformMode.currentIndex === 2 ? selection.scale(values[0]) :
+                                transformMode.currentIndex === 1 ? selection.rotate(values[0], values[1], values[2]) :
+                                selection.translate(values[0], values[1], values[2])
+                if (success)
+                    fields.forEach(field => field.clear())
+            }
+        }
+        UiButton {
+            visible: transformMode.currentIndex >= 4
+            text: "恢复原始系数"
+            enabled: panel.selectionEditable
+            onClicked: editor.gaussianSelection.resetShCoefficient(transformMode.currentIndex === 4 ?
+                                                                    0 : shCoefficient.currentIndex + 1)
+        }
+        UiButton {
+            visible: transformMode.currentIndex === 3
+            text: "恢复原始不透明度"
+            enabled: panel.selectionEditable
+            onClicked: editor.gaussianSelection.resetOpacity()
+        }
+        RowLayout {
+            UiButton {
+                objectName: "hideGaussianSelectionButton"
+                text: "隐藏"
+                enabled: panel.selectionEditable
+                onClicked: editor.gaussianSelection.hideSelection()
+            }
+            UiButton {
+                objectName: "deleteGaussianSelectionButton"
+                text: "删除"
+                enabled: panel.selectionEditable
+                onClicked: editor.gaussianSelection.deleteSelection()
+            }
+            UiButton {
+                objectName: "restoreGaussianVisibilityButton"
+                text: "恢复全部"
+                enabled: panel.editReady && (editor.gaussianSelection?.canRestoreVisibility ?? false)
+                onClicked: editor.gaussianSelection.restoreVisibility()
+            }
+        }
+        RowLayout {
+            UiButton {
+                objectName: "cropToGaussianSelectionButton"
+                text: "裁剪至选区"
+                enabled: panel.selectionEditable
+                onClicked: editor.gaussianSelection.cropToSelection()
+            }
+            UiButton {
+                objectName: "clearGaussianCropButton"
+                text: "取消裁剪"
+                enabled: panel.editReady && (editor.gaussianSelection?.cropped ?? false)
+                onClicked: editor.gaussianSelection.clearCrop()
+            }
+        }
+        UiButton {
+            objectName: "saveGaussianEditsButton"
+            text: "保存编辑"
+            enabled: appModel.loadState === "Ready" && (appModel.gaussianEditsDirty ?? false)
+                     && !(editor.gaussianSelection?.dragging ?? false)
+            onClicked: appModel.saveGaussianEditDocument()
+        }
+        Text {
+            text: appModel.gaussianEditStatus ?? ""
+            visible: text.length > 0
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+            color: editor.muted
+        }
+    }
     Repeater {
         model: [["名称", panel.info.name], ["格式", panel.info.format], ["表示", panel.info.representation],
                 ["Gaussian", panel.info.gaussians], ["SH 阶数", panel.info.shDegree]]
@@ -82,10 +244,31 @@ ColumnLayout {
             }
         }
     }
+    Text {
+        objectName: "inspectorBoundsScope"
+        visible: (panel.info.boundsPartial ?? false) || panel.info.boundsUnavailableReason != null
+        text: (panel.info.boundsPartial ?? false) ? "范围基于已解码预览" : panel.info.boundsUnavailableReason ?? ""
+        color: editor.muted
+        font.pixelSize: 11
+    }
+    Repeater {
+        model: (editor.selectionMode ?? false) && (editor.gaussianSelection?.count ?? 0) > 0 ?
+               [["选区中心最小", editor.gaussianSelection?.selectionBounds.minimum],
+                ["选区中心最大", editor.gaussianSelection?.selectionBounds.maximum]] : []
+        ColumnLayout {
+            required property var modelData
+            Layout.fillWidth: true; spacing: 7
+            Text { text: modelData[0]; color: editor.muted; font.pixelSize: 11 }
+            Text {
+                Layout.fillWidth: true; text: panel.vector(modelData[1]); horizontalAlignment: Text.AlignRight
+                color: editor.ink; font.pixelSize: 11; font.family: "Consolas"
+            }
+        }
+    }
     RowLayout {
         Layout.fillWidth: true
         Text { text: "跨帧 ID"; color: editor.muted; font.pixelSize: 11; Layout.fillWidth: true }
-        Text { text: "不支持"; color: editor.ink; font.pixelSize: 11 }
+        Text { text: (panel.info.hasStableIds ?? false) ? "FDU 源高斯" : "不支持"; color: editor.ink; font.pixelSize: 11 }
     }
     Rectangle { Layout.fillWidth: true; height: 1; color: editor.rule }
     ComboBox {
