@@ -40,6 +40,7 @@ function Copy-RuntimeDependencies([string]$Directory) {
             if ($taskSource) {
                 Copy-Item -LiteralPath $taskSource -Destination $taskTarget
                 $taskQueue.Enqueue($taskTarget)
+                Write-Output $taskSource
             } elseif (-not (Test-Path -LiteralPath (Join-Path "$env:SystemRoot\System32" $taskName))) {
                 throw "Missing runtime dependency $taskName imported by $taskFile"
             }
@@ -47,10 +48,40 @@ function Copy-RuntimeDependencies([string]$Directory) {
     }
 }
 
-function Copy-Notices([string]$Directory) {
+function Copy-MingwNotices([string]$Directory, [string[]]$RuntimeSources) {
+    $taskMingwRoot = Split-Path -Parent $taskMingwBin
+    $taskMsysRoot = Split-Path -Parent $taskMingwRoot
+    $taskPacman = Join-Path $taskMsysRoot 'usr\bin\pacman.exe'
+    $taskPrefix = '/' + (Split-Path -Leaf $taskMingwRoot) + '/share/'
+    $taskMingwPrefix = $taskMingwRoot.Replace('\', '/') + '/'
+    $taskMingwSources = @($RuntimeSources; (Join-Path $taskMingwBin 'vulkan-1.dll')) |
+        ForEach-Object { $_.Replace('\', '/') } |
+        Where-Object { $_.StartsWith($taskMingwPrefix, [StringComparison]::OrdinalIgnoreCase) } |
+        Sort-Object -Unique
+    $taskPackages = & $taskPacman -Qoq @taskMingwSources | Sort-Object -Unique
+    if ($LASTEXITCODE -ne 0 -or -not $taskPackages) { throw 'Cannot identify MSYS2 runtime packages' }
+    foreach ($taskPackage in $taskPackages) {
+        $taskFiles = & $taskPacman -Qlq $taskPackage
+        if ($LASTEXITCODE -ne 0) { throw "Cannot list files for MSYS2 package $taskPackage" }
+        $taskLicenses = $taskFiles | Where-Object {
+            $_.StartsWith($taskPrefix) -and -not $_.EndsWith('/') -and
+                ($_ -like "$($taskPrefix)licenses/*" -or $_ -match '/(LICENSE|COPYING|COPYRIGHT)([._-].*)?$')
+        }
+        if (-not $taskLicenses) { throw "Cannot locate notices for MSYS2 package $taskPackage" }
+        foreach ($taskLicense in $taskLicenses) {
+            $taskRelative = $taskLicense.Substring($taskPrefix.Length) -replace '^licenses/', ''
+            $taskTarget = Join-Path $Directory $taskRelative
+            New-Item -ItemType Directory -Path (Split-Path -Parent $taskTarget) -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path $taskMsysRoot $taskLicense.TrimStart('/')) -Destination $taskTarget
+        }
+    }
+}
+
+function Copy-Notices([string]$Directory, [string[]]$RuntimeSources) {
     $taskNotices = Join-Path $Directory 'licenses'
     New-Item -ItemType Directory -Path $taskNotices -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $taskRoot 'src\apps\viewer\assets\icons\LICENSE') -Destination (Join-Path $taskNotices 'icons-LICENSE')
+    Copy-Item -LiteralPath (Join-Path $taskRoot 'samples\guitar\LICENSE.txt') -Destination (Join-Path $taskNotices 'guitar-LICENSE.txt')
     $taskShare = Join-Path $taskRoot '.tools\installed\x64-mingw-dynamic\share'
     Get-ChildItem -LiteralPath $taskShare -Directory | ForEach-Object {
         $taskCopyright = Join-Path $_.FullName 'copyright'
@@ -58,10 +89,7 @@ function Copy-Notices([string]$Directory) {
             Copy-Item -LiteralPath $taskCopyright -Destination (Join-Path $taskNotices ($_.Name + '-copyright'))
         }
     }
-    $taskMingwLicenses = Join-Path (Split-Path -Parent $taskMingwBin) 'share\licenses'
-    foreach ($taskName in @('qt6-base', 'qt6-declarative', 'gcc-libs', 'vulkan-loader')) {
-        Copy-Item -LiteralPath (Join-Path $taskMingwLicenses $taskName) -Destination (Join-Path $taskNotices $taskName) -Recurse
-    }
+    Copy-MingwNotices $taskNotices $RuntimeSources
 }
 
 Push-Location $taskRoot
@@ -76,12 +104,17 @@ try {
     $taskExecutable = Join-Path $Destination 'orbelio_viewer.exe'
     Copy-Item -LiteralPath (Join-Path $taskBuild 'bin\orbelio_viewer.exe') -Destination $taskExecutable
     Copy-Item -LiteralPath (Join-Path $taskBuild 'bin\shaders') -Destination (Join-Path $Destination 'shaders') -Recurse
-    & (Join-Path $taskMingwBin 'windeployqt.exe') --verbose 0 --release --compiler-runtime --no-translations --qmldir (Join-Path $taskRoot 'src\apps\viewer') --dir $Destination $taskExecutable
+    $taskQtFiles = & (Join-Path $taskMingwBin 'windeployqt.exe') --json --verbose 0 --release --compiler-runtime --no-translations --qmldir (Join-Path $taskRoot 'src\apps\viewer') --dir $Destination $taskExecutable
     if ($LASTEXITCODE -ne 0) { throw 'Qt deployment failed' }
     @('[Paths]', 'Prefix=.', 'Plugins=.', 'QmlImports=qml', 'Libraries=.') |
         Set-Content -LiteralPath (Join-Path $Destination 'qt.conf') -Encoding utf8
-    Copy-RuntimeDependencies $Destination
-    Copy-Notices $Destination
+    # windeployqt may print system DLL skip messages before the JSON object.
+    $taskJsonStart = [Array]::IndexOf($taskQtFiles, '{')
+    if ($taskJsonStart -lt 0) { throw 'Qt deployment did not report its bundled files' }
+    $taskQtDeployment = ConvertFrom-Json -InputObject ($taskQtFiles[$taskJsonStart..($taskQtFiles.Count - 1)] -join "`n")
+    $taskRuntimeSources = @($taskQtDeployment.files.source | Where-Object { $_ -like '*.dll' })
+    $taskRuntimeSources += @(Copy-RuntimeDependencies $Destination)
+    Copy-Notices $Destination $taskRuntimeSources
     $taskRevision = git rev-parse HEAD
     $taskDirty = [bool](git status --porcelain --untracked-files=normal)
     @{
