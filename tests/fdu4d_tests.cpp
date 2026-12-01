@@ -66,11 +66,33 @@ void malformedInputsAndBudgets() {
     limits.residentBytes = 32;
     expectFailure(fdu_fixture::model(), limits);
 }
+
+void editedShRetainsTemporalAppearance() {
+    orbelio::Fdu4dScene source;
+    source.spatial.positions = {0, 0, 0};
+    source.spatial.sh0 = {1, 2, 3};
+    source.spatial.shRest = {4, 5, 6, 7, 8, 9, 10, 11, 12};
+    source.temporalDegree = 1;
+    source.temporalSh = {2, 3, 4, .5f, 1, 2, 3, 4, 5, 6, 7, 8};
+    source.times = {0};
+    source.variances = {1};
+    source.velocities = {0, 0, 0};
+    const orbelio::GaussianShOverrides edit{{0, {10, 20, 30}}, {1, {11, 21, 31}}};
+    std::array<float, 3> position{}, dc{};
+    std::array<float, 9> rest{};
+    orbelio::evaluateFduGaussian(source, 0, 0, 1, position, dc, rest, &edit);
+    require(dc == std::array{12.f, 23.f, 34.f} && rest[0] == 11.5f && rest[6] == 16.f,
+            "FDU color edit did not preserve temporal and unrelated SH terms");
+    orbelio::evaluateFduGaussian(source, 0, .5, 1, position, dc, rest, &edit);
+    require(dc == std::array{8.f, 17.f, 26.f} && rest[0] == 10.5f,
+            "FDU color edit lost its time-varying appearance");
+}
 }
 
 int main() {
     try {
         evaluationAndLifetime();
+        editedShRetainsTemporalAppearance();
         malformedInputsAndBudgets();
         std::cout << "FDU decoder, conditional evaluation, timestamps and reservations passed\n";
         return 0;

@@ -6,6 +6,16 @@
 
 namespace orbelio {
 namespace {
+constexpr auto coefficientBytes = 3 * sizeof(float);
+
+const std::array<float, 3>* overrideFor(const GaussianShOverrides* harmonics, unsigned index) {
+    if (!harmonics) {
+        return nullptr;
+    }
+    const auto it = std::ranges::lower_bound(*harmonics, index, {}, &GaussianShCoefficient::index);
+    return it != harmonics->end() && it->index == index ? &it->value : nullptr;
+}
+
 constexpr std::size_t positionBytes = 4 * sizeof(float);
 constexpr std::size_t orientationBytes = 8 * sizeof(float);
 constexpr auto previewSelectionSeconds = .25;
@@ -303,13 +313,22 @@ void NativeSceneUpload::packOrientation(std::byte* output,
     std::memcpy(output + 4 * sizeof(float), scale.data(), 4 * sizeof(float));
 }
 
-void NativeSceneUpload::packHarmonics(std::byte* output, std::size_t source) const {
+void NativeSceneUpload::packHarmonics(std::byte* output,
+                                      std::size_t source,
+                                      const GaussianTransform* edit) const {
     const auto baseBytes = (scene_->shRestCoefficients() + 1) * 3 * sizeof(float);
     std::memcpy(output, scene_->sh0.data() + source * 3, 3 * sizeof(float));
     if (scene_->shRestCoefficients()) {
         std::memcpy(output + 3 * sizeof(float),
                     scene_->shRest.data() + source * scene_->shRestCoefficients() * 3,
                     baseBytes - 3 * sizeof(float));
+    }
+    if (edit && edit->harmonics) {
+        for (const auto& [index, value] : *edit->harmonics) {
+            if (index <= scene_->shRestCoefficients()) {
+                std::memcpy(output + index * coefficientBytes, value.data(), coefficientBytes);
+            }
+        }
     }
     if (temporal_.active()) {
         const auto temporalBytes = baseBytes * temporal_.degree;
@@ -348,7 +367,8 @@ void NativeSceneUpload::packUpload(std::size_t first, std::size_t end) {
         const auto* edit = transformFor(source);
         packPosition(bytes + i * positionStride(), source, edit);
         packOrientation(bytes + points * positionStride() + i * orientationBytes, source, edit);
-        packHarmonics(bytes + points * (positionStride() + orientationBytes) + i * harmonicStride(), source);
+        packHarmonics(
+            bytes + points * (positionStride() + orientationBytes) + i * harmonicStride(), source, edit);
     }
 }
 
@@ -418,10 +438,12 @@ void NativeSceneUpload::recordUpload(VkCommandBuffer command, std::size_t end) {
 
 void NativeSceneUpload::prepareEdits(std::size_t end) {
     editSlots_.clear();
+    shEdits_.clear();
     if (uploadedTransforms_ == transforms_) {
         return;
     }
     static const GaussianTransforms empty;
+    static const GaussianTransform unedited;
     const auto& before = uploadedTransforms_ ? *uploadedTransforms_ : empty;
     const auto& after = transforms_ ? *transforms_ : empty;
     const auto [first, last] = uploadRange(end);
@@ -435,14 +457,15 @@ void NativeSceneUpload::prepareEdits(std::size_t end) {
                             : next->first;
         const bool hadEdit = old != before.end() && old->first == id;
         const bool hasEdit = next != after.end() && next->first == id;
-        const bool changed = !(hadEdit && hasEdit && old->second == next->second);
+        const auto& prior = hadEdit ? old->second : unedited;
+        const auto& current = hasEdit ? next->second : unedited;
         if (hadEdit) {
             ++old;
         }
         if (hasEdit) {
             ++next;
         }
-        if (!changed) {
+        if (prior == current) {
             continue;
         }
         auto upper = bound;
@@ -456,13 +479,26 @@ void NativeSceneUpload::prepareEdits(std::size_t end) {
         }
         if (lower < bound && sourceIndex(decodedIndex(lower)) == id && (lower < first || lower >= last) &&
             (!limitedPreview() || pages_[lower / pageGaussians].ready)) {
-            editSlots_.push_back(lower);
+            if (!prior.sameGeometry(current)) {
+                editSlots_.push_back(lower);
+            }
+            if (prior.harmonics != current.harmonics) {
+                for (unsigned index = 0; index <= scene_->shRestCoefficients(); ++index) {
+                    const auto* a = overrideFor(prior.harmonics.get(), index);
+                    const auto* b = overrideFor(current.harmonics.get(), index);
+                    if ((a || b) && (!a || !b || *a != *b)) {
+                        shEdits_.push_back({lower, index});
+                    }
+                }
+            }
         }
     }
-    if (!editSlots_.empty()) {
+    const auto bytes =
+        editSlots_.size() * (positionStride() + orientationBytes) + shEdits_.size() * coefficientBytes;
+    if (bytes) {
         reserveBuffer(allocator_,
                       editStaging_,
-                      editSlots_.size() * (positionStride() + orientationBytes),
+                      bytes,
                       VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                       NativeHostAccess::Upload,
                       counts_);
@@ -470,10 +506,11 @@ void NativeSceneUpload::prepareEdits(std::size_t end) {
 }
 
 void NativeSceneUpload::recordEdits(VkCommandBuffer command) {
-    if (editSlots_.empty()) {
+    if (editSlots_.empty() && shEdits_.empty()) {
         return;
     }
     const auto positions = editSlots_.size() * positionStride();
+    const auto harmonics = positions + editSlots_.size() * orientationBytes;
     auto* bytes = static_cast<std::byte*>(editStaging_.mapped);
     for (std::size_t i = 0; i < editSlots_.size(); ++i) {
         const auto source = decodedIndex(editSlots_[i]);
@@ -481,8 +518,19 @@ void NativeSceneUpload::recordEdits(VkCommandBuffer command) {
         packPosition(bytes + i * positionStride(), source, edit);
         packOrientation(bytes + positions + i * orientationBytes, source, edit);
     }
+    const auto rest = scene_->shRestCoefficients();
+    for (std::size_t i = 0; i < shEdits_.size(); ++i) {
+        const auto [slot, index] = shEdits_[i];
+        const auto source = decodedIndex(slot);
+        const auto* edit = transformFor(source);
+        const auto* channel = edit ? overrideFor(edit->harmonics.get(), index) : nullptr;
+        const auto* base =
+            index ? scene_->shRest.data() + (source * rest + index - 1) * 3 : scene_->sh0.data() + source * 3;
+        std::memcpy(
+            bytes + harmonics + i * coefficientBytes, channel ? channel->data() : base, coefficientBytes);
+    }
     vkCheck(vmaFlushAllocation(
-                allocator_, editStaging_.allocation, 0, positions + editSlots_.size() * orientationBytes),
+                allocator_, editStaging_.allocation, 0, harmonics + shEdits_.size() * coefficientBytes),
             "vmaFlushAllocation Gaussian edits");
     std::vector<VkBufferCopy> copies;
     const std::array editStrides{positionStride(), orientationBytes};
@@ -508,6 +556,25 @@ void NativeSceneUpload::recordEdits(VkCommandBuffer command) {
                             static_cast<std::uint32_t>(copies.size()),
                             copies.data());
         }
+    }
+    for (std::size_t i = 0; i < shEdits_.size();) {
+        const auto page = shEdits_[i].slot / pageGaussians;
+        copies.clear();
+        do {
+            const auto [slot, index] = shEdits_[i];
+            const auto destination = slot % pageGaussians * harmonicStride() + index * coefficientBytes;
+            if (!copies.empty() && copies.back().dstOffset + copies.back().size == destination) {
+                copies.back().size += coefficientBytes;
+            } else {
+                copies.push_back({harmonics + i * coefficientBytes, destination, coefficientBytes});
+            }
+            ++i;
+        } while (i < shEdits_.size() && shEdits_[i].slot / pageGaussians == page);
+        vkCmdCopyBuffer(command,
+                        editStaging_.handle,
+                        pages_[page].buffers[2].handle,
+                        static_cast<std::uint32_t>(copies.size()),
+                        copies.data());
     }
 }
 

@@ -3,10 +3,39 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <memory>
+#include <span>
+#include <vector>
+#include <algorithm>
 
 namespace orbelio {
 using GaussianQuaternion = std::array<float, 4>; // w, x, y, z
 enum class GaussianVisibility { Visible, Hidden, Deleted };
+inline constexpr float gaussianShDc = 0.2820947918f;
+inline constexpr unsigned gaussianShCoefficientCount = 16;
+
+struct GaussianShCoefficient {
+    unsigned index;
+    std::array<float, 3> value;
+    bool operator==(const GaussianShCoefficient&) const = default;
+};
+
+using GaussianShOverrides = std::vector<GaussianShCoefficient>;
+
+inline void applyGaussianShOverrides(const GaussianShOverrides* overrides,
+                                     std::span<float, 3> dc,
+                                     std::span<float> rest) {
+    if (!overrides) {
+        return;
+    }
+    for (const auto& [index, value] : *overrides) {
+        if (!index) {
+            std::ranges::copy(value, dc.begin());
+        } else if (index <= rest.size() / 3) {
+            std::ranges::copy(value, rest.begin() + (index - 1) * 3);
+        }
+    }
+}
 
 inline GaussianQuaternion multiplyGaussianRotations(const GaussianQuaternion& a,
                                                     const GaussianQuaternion& b) {
@@ -22,8 +51,14 @@ struct GaussianTransform {
     float logScale = 0;
     std::optional<float> opacity = std::nullopt;
     GaussianVisibility visibility = GaussianVisibility::Visible;
+    std::shared_ptr<const GaussianShOverrides> harmonics = nullptr;
 
     bool operator==(const GaussianTransform&) const = default;
+
+    bool sameGeometry(const GaussianTransform& other) const {
+        return offset == other.offset && rotation == other.rotation && logScale == other.logScale &&
+               opacity == other.opacity && visibility == other.visibility;
+    }
 
     float opacityLogit(float original) const {
         if (visibility != GaussianVisibility::Visible) {

@@ -239,6 +239,64 @@ bool GaussianEditor::setOpacity(double opacity) {
 
 bool GaussianEditor::resetOpacity() { return changeOpacity(std::nullopt); }
 
+bool GaussianEditor::setBaseColor(double r, double g, double b) {
+    const std::array color{r, g, b};
+    if (!std::ranges::all_of(color, [](double channel) { return channel >= 0 && channel <= 1; })) {
+        return false;
+    }
+    return changeShCoefficient(0,
+                               std::array{(float(r) - .5f) / gaussianShDc,
+                                          (float(g) - .5f) / gaussianShDc,
+                                          (float(b) - .5f) / gaussianShDc});
+}
+
+bool GaussianEditor::setShCoefficient(int index, double r, double g, double b) {
+    const std::array values{r, g, b};
+    if (index <= 0 || !std::ranges::all_of(values, [](double value) {
+            return std::abs(value) <= StaticScene::coordinateLimit;
+        })) {
+        return false;
+    }
+    return changeShCoefficient(index, std::array{float(r), float(g), float(b)});
+}
+
+bool GaussianEditor::resetShCoefficient(int index) { return changeShCoefficient(index, std::nullopt); }
+
+bool GaussianEditor::changeShCoefficient(int index, std::optional<std::array<float, 3>> value) {
+    const auto degree = viewport_.shDegree();
+    if (drag_ || !selectionIsCurrent() || index < 0 || unsigned(index) >= (degree + 1) * (degree + 1)) {
+        return false;
+    }
+    const auto before = viewport_.transforms(plyFrameTime_);
+    std::map<const GaussianShOverrides*, std::shared_ptr<const GaussianShOverrides>> revisions;
+    return commitTransform(
+        before, revise(before, selected_, [&](GaussianTransform& edit) {
+            const auto prior = edit.harmonics;
+            const auto known = revisions.find(prior.get());
+            if (known != revisions.end()) {
+                edit.harmonics = known->second;
+                return;
+            }
+            auto values = prior ? *prior : GaussianShOverrides{};
+            const auto which = unsigned(index);
+            const auto found = std::ranges::lower_bound(values, which, {}, &GaussianShCoefficient::index);
+            const bool present = found != values.end() && found->index == which;
+            if (value && (!present || found->value != *value)) {
+                if (present) {
+                    found->value = *value;
+                } else {
+                    values.insert(found, {which, *value});
+                }
+                edit.harmonics = std::make_shared<GaussianShOverrides>(std::move(values));
+            } else if (!value && present) {
+                values.erase(found);
+                edit.harmonics =
+                    values.empty() ? nullptr : std::make_shared<GaussianShOverrides>(std::move(values));
+            }
+            revisions.emplace(prior.get(), edit.harmonics);
+        }));
+}
+
 bool GaussianEditor::changeOpacity(std::optional<float> opacity) {
     if (drag_ || !selectionIsCurrent()) {
         return false;

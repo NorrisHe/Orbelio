@@ -1,5 +1,6 @@
 #pragma once
 #include "static_scene.hpp"
+#include "gaussian_transform.hpp"
 #include <memory>
 #include <stop_token>
 
@@ -63,7 +64,8 @@ float evaluateFduGaussian(const Fdu4dScene& scene,
                           float sourceOpacityLogit,
                           std::span<float, 3> position,
                           std::span<float, 3> sh0,
-                          std::span<float> shRest);
+                          std::span<float> shRest,
+                          const GaussianShOverrides* harmonics = nullptr);
 std::optional<std::array<float, 3>> visibleFduCenter(const Fdu4dScene& scene,
                                                      std::size_t point,
                                                      double time,

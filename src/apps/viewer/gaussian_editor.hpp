@@ -69,6 +69,9 @@ public:
     Q_INVOKABLE bool scale(double factor);
     Q_INVOKABLE bool setOpacity(double opacity);
     Q_INVOKABLE bool resetOpacity();
+    Q_INVOKABLE bool setBaseColor(double r, double g, double b);
+    Q_INVOKABLE bool setShCoefficient(int index, double r, double g, double b);
+    Q_INVOKABLE bool resetShCoefficient(int index);
     Q_INVOKABLE bool hideSelection();
     Q_INVOKABLE bool deleteSelection();
     Q_INVOKABLE bool restoreVisibility();
@@ -108,6 +111,7 @@ private:
     bool selectionIsCurrent() const;
     bool transformSelection(GaussianTransform delta, bool aroundCentroid);
     bool changeOpacity(std::optional<float> opacity);
+    bool changeShCoefficient(int index, std::optional<std::array<float, 3>> value);
     bool suppressSelection(GaussianVisibility visibility);
     template <class Mutate>
     std::shared_ptr<const GaussianTransforms> revise(const std::shared_ptr<const GaussianTransforms>& before,

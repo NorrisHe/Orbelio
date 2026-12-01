@@ -124,14 +124,21 @@ QString appendScene(PlyOutput& output,
         auto restValues = std::span(harmonics).first(rest * 3);
         float alpha = edit ? edit->opacityLogit(source.opacityLogits[index]) : source.opacityLogits[index];
         if (dynamic) {
-            alpha =
-                evaluateFduGaussian(*dynamic, index, frame.timestampSeconds, alpha, position, dc, restValues);
+            alpha = evaluateFduGaussian(*dynamic,
+                                        index,
+                                        frame.timestampSeconds,
+                                        alpha,
+                                        position,
+                                        dc,
+                                        restValues,
+                                        edit ? edit->harmonics.get() : nullptr);
         } else {
             std::copy_n(source.positions.begin() + index * 3, 3, position.begin());
             std::copy_n(source.sh0.begin() + index * 3, 3, dc.begin());
             if (rest) {
                 std::copy_n(source.shRest.begin() + index * rest * 3, rest * 3, restValues.begin());
             }
+            applyGaussianShOverrides(edit ? edit->harmonics.get() : nullptr, dc, restValues);
         }
         GaussianQuaternion rotation;
         std::copy_n(source.rotations.begin() + index * 4, 4, rotation.begin());

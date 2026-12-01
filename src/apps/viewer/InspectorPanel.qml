@@ -11,6 +11,7 @@ ColumnLayout {
                                      !(editor.gaussianSelection?.busy ?? false) &&
                                      !(editor.gaussianSelection?.dragging ?? false)
     readonly property bool selectionEditable: editReady && (editor.gaussianSelection?.count ?? 0) > 0
+    readonly property int shDegree: panel.info.shDegree ?? 0
     property bool invalidRange: false
     spacing: 16
     objectName: "inspectorPanel"
@@ -59,11 +60,25 @@ ColumnLayout {
             id: transformMode
             objectName: "gaussianTransformMode"
             Layout.fillWidth: true
-            model: ["世界坐标平移", "绕选区中心旋转", "绕选区中心等比缩放", "不透明度"]
+            model: ["世界坐标平移", "绕选区中心旋转", "绕选区中心等比缩放", "不透明度", "基础颜色（线性 RGB）"]
+                   .concat(panel.shDegree > 0 ? ["方向性 SH"] : [])
             Accessible.name: "选区变换"
             onActivated: {
                 for (let i = 0; i < translationFields.count; ++i)
                     translationFields.itemAt(i).clear()
+            }
+        }
+        ComboBox {
+            id: shCoefficient
+            objectName: "gaussianShCoefficient"
+            visible: transformMode.currentIndex === 5
+            Layout.fillWidth: true
+            Accessible.name: "SH 系数"
+            model: {
+                const indices = []
+                for (let i = 1; i < (panel.shDegree + 1) ** 2; ++i)
+                    indices.push("SH " + i)
+                return indices
             }
         }
         RowLayout {
@@ -77,30 +92,44 @@ ColumnLayout {
                     objectName: "gaussianTranslation" + modelData
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    visible: transformMode.currentIndex < 2 || index === 0
+                    visible: transformMode.currentIndex < 2 || transformMode.currentIndex >= 4 || index === 0
                     placeholderText: transformMode.currentIndex === 3 ? "不透明度 0–1" :
                                      transformMode.currentIndex === 2 ? "倍率" :
-                                     transformMode.currentIndex === 1 ? modelData + "°" : modelData
+                                     transformMode.currentIndex === 1 ? modelData + "°" :
+                                     transformMode.currentIndex >= 4 ? ["R", "G", "B"][index] : modelData
                     Accessible.name: placeholderText
                 }
             }
         }
         UiButton {
             objectName: "applyGaussianTranslationButton"
-            text: ["应用平移", "应用旋转", "应用缩放", "应用不透明度"][transformMode.currentIndex]
+            text: ["应用平移", "应用旋转", "应用缩放", "应用不透明度", "应用颜色", "应用 SH"][transformMode.currentIndex]
             enabled: panel.selectionEditable &&
-                     (transformMode.currentIndex !== 3 || (translationFields.itemAt(0)?.text.trim() ?? "") !== "")
+                     (transformMode.currentIndex < 3 || (translationFields.itemAt(0)?.text.trim() ?? "") !== "") &&
+                     (transformMode.currentIndex < 4 || ((translationFields.itemAt(1)?.text.trim() ?? "") !== "" &&
+                                                          (translationFields.itemAt(2)?.text.trim() ?? "") !== "")) &&
+                     (transformMode.currentIndex !== 5 || shCoefficient.currentIndex >= 0)
             onClicked: {
                 const fields = [translationFields.itemAt(0), translationFields.itemAt(1), translationFields.itemAt(2)]
                 const values = fields.map(field => Number(field.text))
                 const selection = editor.gaussianSelection
-                const success = transformMode.currentIndex === 3 ? selection.setOpacity(values[0]) :
+                const success = transformMode.currentIndex === 5 ?
+                                    selection.setShCoefficient(shCoefficient.currentIndex + 1, ...values) :
+                                transformMode.currentIndex === 4 ? selection.setBaseColor(...values) :
+                                transformMode.currentIndex === 3 ? selection.setOpacity(values[0]) :
                                 transformMode.currentIndex === 2 ? selection.scale(values[0]) :
                                 transformMode.currentIndex === 1 ? selection.rotate(values[0], values[1], values[2]) :
                                 selection.translate(values[0], values[1], values[2])
                 if (success)
                     fields.forEach(field => field.clear())
             }
+        }
+        UiButton {
+            visible: transformMode.currentIndex >= 4
+            text: "恢复原始系数"
+            enabled: panel.selectionEditable
+            onClicked: editor.gaussianSelection.resetShCoefficient(transformMode.currentIndex === 4 ?
+                                                                    0 : shCoefficient.currentIndex + 1)
         }
         UiButton {
             visible: transformMode.currentIndex === 3

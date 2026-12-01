@@ -11,9 +11,10 @@
 namespace orbelio {
 namespace {
 constexpr quint32 magic = 0x4f524245;
-constexpr quint32 version = 4;
+constexpr quint32 version = 5;
 constexpr quint32 pointLimit = gaussianEditPointLimit;
-constexpr qint64 maximumFileBytes = 28 + 70 * qint64(pointLimit);
+constexpr qint64 maximumFileBytes =
+    28 + (71 + gaussianShCoefficientCount * (1 + 3 * sizeof(float))) * qint64(pointLimit);
 constexpr quint32 assetScope = std::numeric_limits<quint32>::max();
 
 struct FileStamp {
@@ -101,6 +102,7 @@ GaussianEditFile loadGaussianEdits(const QString& path,
         }
         remaining -= count + cropCount;
         auto transforms = std::make_shared<GaussianTransforms>();
+        std::shared_ptr<const GaussianShOverrides> priorHarmonics;
         for (quint32 point = 0; point < count; ++point) {
             quint32 id = 0;
             GaussianTransform edit;
@@ -120,6 +122,34 @@ GaussianEditFile loadGaussianEdits(const QString& path,
                 edit.visibility = GaussianVisibility(visibility);
                 if (hasOpacity) {
                     edit.opacity = opacity;
+                }
+            }
+            if (fileVersion >= 5) {
+                quint8 entries = 0;
+                input >> entries;
+                if (entries > gaussianShCoefficientCount) {
+                    return invalid;
+                }
+                GaussianShOverrides values;
+                values.reserve(entries);
+                for (quint8 coefficient = 0; coefficient < entries; ++coefficient) {
+                    quint8 index = 0;
+                    std::array<float, 3> channels{};
+                    input >> index >> channels[0] >> channels[1] >> channels[2];
+                    if (index >= gaussianShCoefficientCount ||
+                        (!values.empty() && values.back().index >= index) ||
+                        !std::ranges::all_of(channels, [](float value) {
+                            return std::abs(value) <= StaticScene::coordinateLimit;
+                        })) {
+                        return invalid;
+                    }
+                    values.push_back({index, channels});
+                }
+                if (entries) {
+                    if (!priorHarmonics || *priorHarmonics != values) {
+                        priorHarmonics = std::make_shared<GaussianShOverrides>(std::move(values));
+                    }
+                    edit.harmonics = priorHarmonics;
                 }
             }
             if (input.status() != QDataStream::Ok || (!sequence && id >= sourceCount) ||
@@ -203,6 +233,12 @@ QString saveGaussianEdits(const QString& path,
                            << edit.logScale;
                     output << quint8(edit.visibility) << quint8(edit.opacity.has_value())
                            << edit.opacity.value_or(0.f);
+                    output << quint8(edit.harmonics ? edit.harmonics->size() : 0);
+                    if (edit.harmonics) {
+                        for (const auto& [index, value] : *edit.harmonics) {
+                            output << quint8(index) << value[0] << value[1] << value[2];
+                        }
+                    }
                 }
             }
             if (layer.crop) {

@@ -72,7 +72,7 @@ private:
     const GaussianTransform* transformFor(std::size_t source) const;
     void packPosition(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
     void packOrientation(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
-    void packHarmonics(std::byte* output, std::size_t source) const;
+    void packHarmonics(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
     void packUpload(std::size_t first, std::size_t end);
     void copyPage(VkCommandBuffer command, std::size_t first, std::size_t batch, std::size_t end) const;
     void destroyPage(Page& page);
@@ -85,6 +85,13 @@ private:
     NativeBuffer staging_;
     NativeBuffer editStaging_;
     std::vector<std::size_t> editSlots_;
+
+    struct ShEdit {
+        std::size_t slot;
+        unsigned coefficient;
+    };
+
+    std::vector<ShEdit> shEdits_;
     std::shared_ptr<const GaussianTransforms> transforms_;
     std::shared_ptr<const GaussianTransforms> uploadedTransforms_;
     std::shared_ptr<const GaussianCrop> crop_;

@@ -374,6 +374,30 @@ void gaussianPlyExportBakesEditsAndStreamsFduPages() {
     require(harmonicResult->shDegree == 1 && harmonicResult->antialiased &&
                 harmonicResult->sh0 == shScene->sh0 && harmonicResult->shRest == shScene->shRest,
             "Export changed SH channel order or antialiasing metadata");
+    reopened.model->installGaussianEditor(reopened.worker, reopened.completions);
+    auto* editor = reopened.model->gaussianEditor();
+    orbelio::FrameStats seen;
+    seen.sceneVersion = reopened.viewport.sceneVersion();
+    seen.viewportWidth = seen.viewportHeight = 100;
+    editor->observeFrame(seen);
+    editor->select({0, 0}, {1, 1}, 0, 0);
+    reopened.worker.runOne();
+    reopened.completions.runOne();
+    require(editor->count() == 1 && editor->setBaseColor(.25, .5, .75) &&
+                editor->setShCoefficient(1, 18, 21, 24) && !editor->setShCoefficient(4, 0, 0, 0),
+            "SH editor did not respect the decoded degree and base color");
+    require(reopened.model->saveGaussianEditDocument(), "Could not save the SH edits");
+    reopened.loadReady(harmonics);
+    const auto editedHarmonics = directory.filePath("harmonics-edited.ply");
+    require(orbelio::exportGaussianPly(editedHarmonics, {}, {}, reopened.viewport.frame(0, 100, 100), {}, {})
+                .isEmpty(),
+            "Could not export the reloaded SH edits");
+    reopened.loadReady(editedHarmonics);
+    const auto edited = reopened.viewport.content().scene;
+    require(edited->sh0[0] == -.25f / orbelio::gaussianShDc && edited->sh0[1] == 0 &&
+                edited->sh0[2] == .25f / orbelio::gaussianShDc &&
+                edited->shRest == std::vector<float>{18, 21, 24, 4, 5, 6, 7, 8, 9},
+            "Saved SH overrides omitted or changed unedited coefficients on export");
     auto outOfRange = std::make_shared<orbelio::GaussianTransforms>();
     outOfRange->emplace(0, orbelio::GaussianTransform{.offset = {2e10f, 0, 0}});
     harmonicFrame.transforms = outOfRange;

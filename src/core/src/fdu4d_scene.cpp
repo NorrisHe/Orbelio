@@ -16,7 +16,8 @@ float evaluateFduGaussian(const Fdu4dScene& source,
                           float sourceOpacityLogit,
                           std::span<float, 3> position,
                           std::span<float, 3> sh0,
-                          std::span<float> shRest) {
+                          std::span<float> shRest,
+                          const GaussianShOverrides* harmonics) {
     const auto dt = time - source.times[input];
     const auto weight = std::exp(-.5 * dt * dt / source.variances[input]);
     const auto alpha = weight / (1. + std::exp(-double(sourceOpacityLogit)));
@@ -24,6 +25,7 @@ float evaluateFduGaussian(const Fdu4dScene& source,
     if (!shRest.empty()) {
         std::copy_n(source.spatial.shRest.begin() + input * shRest.size(), shRest.size(), shRest.begin());
     }
+    applyGaussianShOverrides(harmonics, sh0, shRest);
     for (std::size_t axis = 0; axis < 3; ++axis) {
         position[axis] =
             float(source.spatial.positions[input * 3 + axis] + source.velocities[input * 3 + axis] * dt);
