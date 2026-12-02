@@ -21,6 +21,7 @@ Orbelio 是一个面向 Windows 的 3D 和 4D Gaussian Splatting 查看器，结
 | 静态 3D 模型 | 普通或压缩 PLY、SOG、SPZ、SPLAT、KSPLAT |
 | PLY 帧序列 | `.gsseq` 清单 |
 | FDU 4DGS 场景 | `.fdu4d` 文件 |
+| Dynamic 3D Gaussians | 转换生成的 `scene.gsseq` |
 
 PLY 序列的二进制帧按最多 4 MiB 的块读取。ASCII PLY 帧按整文件读取，受输入预算限制。播放时，如果解码帧缓存有空间，查看器可提前读取下一帧。使用 `--sequence-preview` 可在首批高斯可见后继续播放，显式跳转也会取消过期帧读取。超预算的二进制帧会均匀抽样，遵守 CPU、帧缓存以及可选的 `--gpu-preview-mib` 驻留上限。
 
@@ -31,6 +32,20 @@ PLY 序列的二进制帧按最多 4 MiB 的块读取。ASCII PLY 帧按整文�
 性能面板单独显示 Qt 送显间隔、渲染完成间隔和跳转延迟。
 
 左键拖动环绕，滚轮缩放。视口获得焦点后，按 **F** 适配场景，按 **R** 重置相机。打开序列或 4D 场景后，可用时间轴播放和跳转。
+
+### Dynamic 3D Gaussians
+
+用安装了 NumPy 的 Python 离线转换[官方 `params.npz` 检查点](https://github.com/JonathonLuiten/Dynamic3DGaussians#run-visualizer-on-pretrained-models)。
+
+```powershell
+python scripts/convert_dynamic_3dgs.py path/to/params.npz path/to/new-sequence
+```
+
+打开输出目录中的 `scene.gsseq`，保留同目录的 PLY 帧。默认以作者查看器的 20 FPS 播放，可用 `--fps` 指定采样率。转换器逐帧读取数组，生成完整的未压缩 PLY 帧。仅转换步骤需要 NumPy。
+
+`scene.gsseq.camera.json` 提供作者查看器在拍摄场地内的初始视角。自采场景可以在 Orbelio 中调整并保存初始视角。
+
+切帧时选区按源高斯行号保留，修改只写入当前帧。清单里的 `trackedGaussians` 声明每帧源点数固定、行顺序一致，只用于导出器能保证对应关系的序列。
 
 ## 从源码构建
 

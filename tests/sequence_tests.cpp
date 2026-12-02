@@ -56,6 +56,8 @@ void invalidManifests() {
     reject("first.ply", "https://invalid/first.ply");
     reject("first.ply", "first.spz");
     reject("\"version\":1", "\"version\":1,\"version\":1");
+    reject("\"version\":1", "\"version\":1,\"trackedGaussians\":0");
+    reject("\"version\":1", "\"version\":1,\"trackedGaussians\":\"3\"");
     bool rejected = false;
     try {
         orbelio::decodePlySequence(std::as_bytes(std::span(manifest.data(), manifest.size())),
@@ -72,6 +74,9 @@ int main() {
     try {
         timestampBoundaries();
         invalidManifests();
+        const auto tracked = std::string("{\"trackedGaussians\":3,") + manifest.substr(1);
+        require(decode(tracked).trackedGaussians == 3 && decode(manifest).trackedGaussians == 0,
+                "Only sequences with an explicit source count may track identities");
         std::cout << "Sequence timestamps, loop endpoints, paths, versions and budget passed\n";
         return 0;
     } catch (const std::exception& error) {

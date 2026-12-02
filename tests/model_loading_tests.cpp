@@ -143,6 +143,28 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
             "Returning to an edited PLY frame lost its translation");
 
     editor.reset();
+    viewport.setSequenceFrame(ply, 0, true);
+    observe();
+    editor.select({0, 0}, {1, 1}, 0, 0);
+    worker.runOne();
+    completions.runOne();
+    const auto trackedMarkers = editor.markers();
+    editor.select({0, 0}, {0, 0}, 0, 0);
+    auto laterPly = std::make_shared<orbelio::StaticScene>();
+    laterPly->positions = {-.5f, 0, 0};
+    laterPly->opacityLogits = {1};
+    viewport.setSequenceFrame(laterPly, 1, true);
+    observe();
+    worker.runOne();
+    completions.runOne();
+    require(editor.count() == 1 && !editor.busy() && !editor.markers().empty() &&
+                editor.markers() != trackedMarkers,
+            "A tracked PLY seek lost the selected identity or applied an obsolete query");
+    require(!viewport.frame(0, 100, 100).transforms && editor.translate(.25, 0, 0) &&
+                viewport.transforms(1.)->at(0).offset == translation && !viewport.transforms(std::nullopt),
+            "Tracked selection must still commit edits to the current PLY frame");
+
+    editor.reset();
     auto fdu = std::make_shared<orbelio::Fdu4dScene>();
     fdu->spatial.positions = {0, 0, 0};
     fdu->spatial.opacityLogits = {1};
@@ -485,6 +507,39 @@ void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
             "Version one translation did not survive the file format update");
 }
 
+void trackedSequencesRejectFramesWithDifferentCounts() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create tracked sequence fixture directory");
+    const auto manifest = directory.filePath("scene.gsseq");
+    require(QFile::copy(guitarPath, directory.filePath("first.ply")) &&
+                QFile::copy(bikerPath, directory.filePath("second.ply")),
+            "Could not stage tracked sequence fixtures");
+    const auto writeManifest = [&](std::size_t count) {
+        QFile file(manifest);
+        const QByteArray contents =
+            R"({"schema":"orbelio.ply-sequence","version":1,"endTimeSeconds":2,"trackedGaussians":)" +
+            QByteArray::number(qulonglong(count)) +
+            R"(,"frames":[{"timestampSeconds":0,"path":"first.ply"},{"timestampSeconds":1,"path":"second.ply"}]})";
+        require(file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size(),
+                "Could not write the tracked sequence manifest");
+    };
+    Fixture fixture;
+    writeManifest(bikerCount);
+    fixture.model->loadModel(manifest);
+    fixture.completeRead();
+    require(fixture.model->loadState() == "Error" && !fixture.model->hasScene(),
+            "A first frame with the wrong count was accepted");
+    writeManifest(guitarCount);
+    fixture.loadReady(manifest);
+    auto& player = fixture.model->sequencePlayer();
+    player.seek(1);
+    fixture.completeRead();
+    require(player.error().contains("declared source Gaussian count") &&
+                fixture.viewport.gaussianCount() == guitarCount && player.frameTime() == 0 &&
+                fixture.viewport.content().sequenceIsTracked,
+            "A mismatched tracked frame replaced the valid frame or lost the sequence identity");
+}
+
 void latestRequestWinsWithBoundedQueues() {
     Fixture fixture;
     fixture.model->loadModel(guitarPath);
@@ -694,6 +749,10 @@ void checkpointRequiresConversionBeforeReading() {
     require(fixture.worker.tasks.empty() && fixture.reader.paths == QStringList{guitarPath} &&
                 fixture.model->loadState() == "Error" && fixture.model->modelPath() == guitarPath,
             "Checkpoint was read or an obsolete result replaced the displayed scene");
+    fixture.model->loadModel("params.NPZ");
+    require(fixture.model->ioStatus().contains("convert_dynamic_3dgs.py") &&
+                fixture.model->ioStatus().contains("scene.gsseq") && fixture.worker.tasks.empty(),
+            "Viewer did not explain how to prepare a Dynamic 3D Gaussians checkpoint");
     fixture.loadReady(bikerPath);
 }
 
@@ -791,6 +850,7 @@ int main(int argc, char** argv) {
         fduInspectorMeasuresOnlyItsCurrentEditedTime();
         gaussianPlyExportBakesEditsAndStreamsFduPages();
         gaussianEditsSaveAndReopenWithTheirSourceFrames();
+        trackedSequencesRejectFramesWithDifferentCounts();
         latestRequestWinsWithBoundedQueues();
         failurePreservesSceneAndRetryResetsCamera();
         openingViewsPersistAndStayWithTheirModels();

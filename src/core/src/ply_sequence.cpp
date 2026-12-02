@@ -89,6 +89,13 @@ PlySequence decodePlySequence(std::span<const std::byte> bytes,
     result.memory =
         resident.reserve(bytes.size() + entries.size() * (sizeof(SequenceFrame) + asset.size() + 1));
     result.endTimeSeconds = finiteTime(root["endTimeSeconds"]);
+    if (root.isMember("trackedGaussians")) {
+        const auto& count = root["trackedGaussians"];
+        if (!count.isUInt() || count.asUInt() == 0) {
+            throw std::runtime_error("Tracked PLY sequence requires a positive source Gaussian count");
+        }
+        result.trackedGaussians = count.asUInt();
+    }
     result.frames.reserve(entries.size());
     double previous = -1;
     for (const auto& entry : entries) {

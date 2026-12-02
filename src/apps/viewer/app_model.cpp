@@ -328,7 +328,8 @@ void AppModel::completeModelLoad(const QString& path, SceneLoadResult result) {
         pendingSequence_ = std::move(result.sequence);
         if (pendingSequence_) {
             viewport_.setSequenceFrame(viewport_.content().scene,
-                                       pendingSequence_->frames.front().timestampSeconds);
+                                       pendingSequence_->frames.front().timestampSeconds,
+                                       pendingSequence_->trackedGaussians != 0);
         }
         modelPath_ = path;
         auto edits = loadGaussianEdits(path, pendingSequence_.get(), viewport_.gaussianCount());
@@ -393,10 +394,17 @@ void AppModel::loadModel(const QString& path) {
     if (modelRead_) {
         modelRead_->request_stop();
     }
-    if (QFileInfo(path).suffix().compare(QLatin1String("pth"), Qt::CaseInsensitive) == 0) {
+    const auto suffix = QFileInfo(path).suffix().toLower();
+    if (suffix == "pth") {
         ++requestGeneration_;
         failModelLoad("PyTorch .pth checkpoints require conversion before viewing. "
                       "For FDU 4DGS, use scripts/convert_fdu4d.py, then open the .fdu4d file.");
+        return;
+    }
+    if (suffix == "npz") {
+        ++requestGeneration_;
+        failModelLoad("Dynamic 3D Gaussians .npz checkpoints require conversion before viewing. "
+                      "Use scripts/convert_dynamic_3dgs.py, then open scene.gsseq.");
         return;
     }
     pendingRequest_ = LoadRequest{++requestGeneration_, path};

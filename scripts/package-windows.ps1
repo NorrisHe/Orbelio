@@ -115,6 +115,7 @@ try {
     $taskRuntimeSources = @($taskQtDeployment.files.source | Where-Object { $_ -like '*.dll' })
     $taskRuntimeSources += @(Copy-RuntimeDependencies $Destination)
     Copy-Notices $Destination $taskRuntimeSources
+    Copy-Item -LiteralPath (Join-Path $taskRoot 'scripts\convert_dynamic_3dgs.py') -Destination $Destination
     $taskRevision = git rev-parse HEAD
     $taskDirty = [bool](git status --porcelain --untracked-files=normal)
     @{
@@ -134,6 +135,8 @@ Run orbelio_viewer.exe. A Vulkan 1.3 capable GPU and its vendor driver are requi
 Open a model from the top-left menu, or use --model <path>. The guitar sample is embedded.
 Use the model menu for Inspector, and the pulse button for performance and resource controls.
 PLY Sequence manifests (.gsseq) provide playback, timestamps, single step and Seek.
+For Dynamic 3D Gaussians, run python convert_dynamic_3dgs.py params.npz new-sequence using Python with NumPy.
+Then open new-sequence/scene.gsseq in the Viewer.
 Use --help for CPU/GPU/cache budgets. FDU checkpoints require conversion to .fdu4d before opening.
 version.json identifies this build. licenses/ contains the bundled third-party notices.
 '@ | Set-Content -LiteralPath (Join-Path $Destination 'Readme.txt') -Encoding utf8

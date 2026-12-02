@@ -15,6 +15,7 @@ struct PlySequence {
     MemoryBudget::Reservation memory;
     std::vector<SequenceFrame> frames;
     double endTimeSeconds = 0;
+    std::size_t trackedGaussians = 0;
 
     std::size_t frameAt(double time) const;
     double clampTime(double time) const;

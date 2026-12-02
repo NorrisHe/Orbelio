@@ -485,6 +485,11 @@ void SequencePlayer::finishRead(std::uint64_t generation, SceneLoadResult result
     const auto index = read->index;
     ++frameReads_;
     addLoadTimings(result.timings);
+    if (result.scene && sequence_->trackedGaussians &&
+        result.scene->sourceCount() != sequence_->trackedGaussians) {
+        result.scene.reset();
+        result.error = "Tracked PLY frame does not match the declared source Gaussian count";
+    }
     if (read->prefetch && (desiredIndex_ != index || displayedIndex_ == index)) {
         finishPrefetch(index, std::move(result));
         return;
@@ -524,7 +529,7 @@ void SequencePlayer::present(std::size_t index,
         }
         viewport_.setFduPages(fduPages ? std::move(fduPages) : fdu4d_, pending.time);
     } else {
-        viewport_.setSequenceFrame(std::move(scene), pending.time);
+        viewport_.setSequenceFrame(std::move(scene), pending.time, sequence_->trackedGaussians != 0);
     }
     // Retrying unchanged content must bypass the renderer's failed-version guard.
     if (viewport_.sceneVersion() == previousVersion) {

@@ -21,6 +21,7 @@ Extract the portable Windows x64 package and run `orbelio_viewer.exe` from the e
 | Static 3D model | Standard or compressed PLY, SOG, SPZ, SPLAT, KSPLAT |
 | PLY frame sequence | A `.gsseq` manifest |
 | FDU 4DGS scene | A `.fdu4d` file |
+| Dynamic 3D Gaussians | `scene.gsseq` produced by the converter below |
 
 PLY sequences read binary frames in blocks of up to 4 MiB. ASCII PLY frames use the whole-file input budget. During playback, the viewer can prefetch one frame into the decoded-frame cache when space is available. With `--sequence-preview`, playback advances after the first visible batch and an explicit seek cancels obsolete frame reads. Oversized binary frames use a deterministic sample that fits the CPU, cache, and optional `--gpu-preview-mib` residency limits.
 
@@ -31,6 +32,20 @@ Use `--gpu-preview-mib 96` to limit FDU model pages to 96 MiB and prioritize pag
 The timing panel reports the interval between frames queued for presentation by Qt separately from render completion and seek latency.
 
 Drag with the left mouse button to orbit and scroll to zoom. With the viewport focused, press **F** to fit the scene or **R** to reset the camera. Use the timeline to play or seek through sequences and 4D scenes.
+
+### Dynamic 3D Gaussians
+
+Use Python with NumPy to convert an [official `params.npz` checkpoint](https://github.com/JonathonLuiten/Dynamic3DGaussians#run-visualizer-on-pretrained-models) offline.
+
+```powershell
+python scripts/convert_dynamic_3dgs.py path/to/params.npz path/to/new-sequence
+```
+
+Open `scene.gsseq` in the new directory. The default playback rate is 20 FPS, matching the author's viewer. Use `--fps` when the capture has a different rate. Keep the manifest and all generated PLY files together. The converter streams the arrays frame by frame, and the resulting files store complete uncompressed frames. NumPy is required only for conversion.
+
+`scene.gsseq.camera.json` supplies the author's initial camera inside the capture rig. For a custom capture, move the camera and save an opening view in Orbelio.
+
+Gaussian selection follows the source row across frames. Edits apply to the current frame. A `trackedGaussians` manifest field declares both the constant source count and stable row order. Use it only for sequences whose exporter preserves that correspondence.
 
 ## Build from source
 

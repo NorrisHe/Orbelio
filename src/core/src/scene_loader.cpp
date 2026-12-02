@@ -197,8 +197,18 @@ SceneLoadResult readScene(const ModelLimits& limits,
         detail::DecodeContext context{limits, resident, {}};
         read(context, result);
         checkCancelled(stop);
-        if (result.sequence && result.scene->memory.bytes() > limits.sequenceCacheBytes) {
-            throw std::runtime_error("Sequence frame exceeds the configured cache budget");
+        if (result.sequence) {
+            if (!result.scene) {
+                throw std::runtime_error("PLY Sequence requires static frames");
+            }
+            if (result.sequence->trackedGaussians &&
+                result.scene->sourceCount() != result.sequence->trackedGaussians) {
+                throw std::runtime_error(
+                    "Tracked PLY frame does not match the declared source Gaussian count");
+            }
+            if (result.scene->memory.bytes() > limits.sequenceCacheBytes) {
+                throw std::runtime_error("Sequence frame exceeds the configured cache budget");
+            }
         }
     } catch (const std::exception& error) {
         result.scene.reset();

@@ -186,7 +186,7 @@ NativeProjection::ProjectParameters NativeProjection::parameters(const FrameStat
                        std::uint32_t(scene.antialiased) | (std::uint32_t(diagnostics) << 1) |
                            (std::uint32_t(temporal.active()) << 2) | (std::uint32_t(diagnostics) << 3) |
                            (std::uint32_t(frame.renderSettings.separateShading) << 4) |
-                           (temporal.degree << 8)};
+                           (std::uint32_t(scene.usesPrecomputedRgb) << 5) | (temporal.degree << 8)};
     result.addresses[3] = bufferAddress(context_, projected_);
     return result;
 }
