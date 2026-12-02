@@ -46,10 +46,12 @@ jobs:
           key: windows-ucrt64-vcpkg-${{ hashFiles('vcpkg.json') }}
 
       - name: Install build dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           New-Item -ItemType Directory -Path $env:VCPKG_DEFAULT_BINARY_CACHE -Force | Out-Null
           New-Item -ItemType Directory -Path $env:VCPKG_DOWNLOADS -Force | Out-Null
-          ./scripts/install-environment.ps1 -MsysRoot '${{ steps.msys2.outputs.msys2-location }}' -Environment ucrt64
+          ./scripts/install-environment.ps1 -MsysRoot '${{ steps.msys2.outputs.msys2-location }}' -Environment ucrt64 -VcpkgToolCache $env:VCPKG_DOWNLOADS
 
       - name: Check C++ formatting
         run: |
