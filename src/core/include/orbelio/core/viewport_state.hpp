@@ -13,9 +13,10 @@ public:
         std::optional<double> sequenceTime;
         std::shared_ptr<const Fdu4dScene> fdu4d;
         std::shared_ptr<const GaussianEditDocument> edits;
+        bool sequenceIsTracked = false;
     };
 
-    ContentSnapshot content() const { return {scene_, sequenceTime_, fdu4d_, edits_}; }
+    ContentSnapshot content() const { return {scene_, sequenceTime_, fdu4d_, edits_, sequenceIsTracked_}; }
 
     void setEditDocument(std::shared_ptr<const GaussianEditDocument> document) {
         edits_ = std::move(document);
@@ -27,6 +28,8 @@ public:
     }
 
     std::optional<double> editScope() const { return fdu4d_ ? std::nullopt : sequenceTime_; }
+
+    std::optional<double> selectionScope() const { return sequenceIsTracked_ ? std::nullopt : editScope(); }
 
     GaussianEditLayer edits(std::optional<double> scope) const {
         if (!edits_) {
@@ -66,6 +69,7 @@ public:
             scene_ = std::move(scene);
             fdu4d_.reset();
             sequenceTime_.reset();
+            sequenceIsTracked_ = false;
             edits_.reset();
             ++sceneVersion_;
             if (sceneChanged) {
@@ -74,11 +78,12 @@ public:
         }
     }
 
-    void setSequenceFrame(std::shared_ptr<const StaticScene> scene, double timestamp) {
-        if (scene_ != scene || fdu4d_ || sequenceTime_ != timestamp) {
+    void setSequenceFrame(std::shared_ptr<const StaticScene> scene, double timestamp, bool tracked = false) {
+        if (scene_ != scene || fdu4d_ || sequenceTime_ != timestamp || sequenceIsTracked_ != tracked) {
             scene_ = std::move(scene);
             fdu4d_.reset();
             sequenceTime_ = timestamp;
+            sequenceIsTracked_ = tracked;
             ++sceneVersion_;
         }
     }
@@ -89,6 +94,7 @@ public:
         fdu4d_ = std::move(scene);
         edits_.reset();
         sequenceTime_ = fdu4d_ ? std::optional(fdu4d_->startTime) : std::nullopt;
+        sequenceIsTracked_ = false;
         ++sceneVersion_;
         if (changed) {
             resetCamera();
@@ -109,6 +115,7 @@ public:
     void restoreContent(const ContentSnapshot& previous, bool keepEdits = false) {
         scene_ = previous.scene;
         sequenceTime_ = previous.sequenceTime;
+        sequenceIsTracked_ = previous.sequenceIsTracked;
         fdu4d_ = previous.fdu4d;
         if (!keepEdits) {
             edits_ = previous.edits;
@@ -186,7 +193,8 @@ public:
                 .renderSettings = renderSettings_,
                 .transforms = previewTransforms_ && previewVersion_ == sceneVersion_ ? previewTransforms_
                                                                                      : layer.transforms,
-                .crop = layer.crop};
+                .crop = layer.crop,
+                .sequenceIsTracked = sequenceIsTracked_};
     }
 
 private:
@@ -199,6 +207,7 @@ private:
     std::uint64_t captureRequestId_ = 0;
     std::uint64_t captureSerial_ = 0;
     std::optional<double> sequenceTime_;
+    bool sequenceIsTracked_ = false;
     RenderSettings renderSettings_;
     std::shared_ptr<const GaussianEditDocument> edits_;
     std::shared_ptr<const GaussianTransforms> previewTransforms_;

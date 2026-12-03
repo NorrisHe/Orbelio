@@ -1,6 +1,8 @@
 #include <orbelio/core/scene_loader.hpp>
 #include <orbelio/core/model_decoder.hpp>
+#include <orbelio/core/ply_sequence.hpp>
 #include "model_decode_internal.hpp"
+#include "read_dynamic_npz.hpp"
 #include <chrono>
 #include <exception>
 #include <stdexcept>
@@ -65,7 +67,7 @@ std::string firstFrame(SceneLoadResult& result,
         return std::string(asset);
     }
     StageTimer timer(result.timings.decodeMs, now);
-    result.sequence = std::make_shared<PlySequence>(decodePlySequence(bytes, asset, resident));
+    result.sequence = std::make_shared<FrameSequence>(decodePlySequence(bytes, asset, resident));
     return result.sequence->frames.front().asset;
 }
 
@@ -98,6 +100,76 @@ private:
     std::stop_token stop_;
 };
 
+void readIndexedFrame(IAssetStream& input,
+                      const FrameSequence& sequence,
+                      detail::DecodeContext& context,
+                      SceneLoadResult& result,
+                      std::size_t index) {
+    assignScene(result, sequence.source->read(input, context.limits, context.resident, index));
+}
+
+detail::ModelFormat sniffStream(IAssetStream& input, std::string_view asset) {
+    std::array<std::byte, 64> prefix{};
+    if (!input.seek(0)) {
+        return detail::modelFormat({}, asset);
+    }
+    const auto probe = std::span(prefix).first(std::min(prefix.size(), input.size()));
+    input.read(probe);
+    detail::require(input.seek(0), "Cannot rewind model after format detection");
+    return detail::modelFormat(probe, asset);
+}
+
+bool readGaussianArchive(IAssetStream& input,
+                         std::string_view asset,
+                         detail::DecodeContext& context,
+                         SceneLoadResult& result) {
+    const auto directory = detail::indexZip(input);
+    if (!detail::isDynamicGaussianArchive(directory)) {
+        const auto extension = detail::extensionOf(asset);
+        if (extension == ".pth") {
+            throw std::runtime_error(detail::pytorchCheckpointMessage);
+        }
+        if (extension == ".npz") {
+            throw std::runtime_error("Unsupported NumPy model schema");
+        }
+        return false;
+    }
+    detail::require(!context.staticFrame && !result.sequence, "PLY Sequence requires static frames");
+    auto sequence = detail::readDynamicGaussianArchive(input, directory, asset, context);
+    readIndexedFrame(input, sequence, context, result, 0);
+    result.sequence = std::make_shared<FrameSequence>(std::move(sequence));
+    result.openingCamera = detail::dynamicGaussianOpeningCamera();
+    return true;
+}
+
+bool decodeStream(IAssetStream& input,
+                  BytePool& pool,
+                  std::string_view asset,
+                  detail::DecodeContext& context,
+                  SceneLoadResult& result) {
+    using F = detail::ModelFormat;
+    switch (sniffStream(input, asset)) {
+    case F::Zip:
+        return readGaussianArchive(input, asset, context, result);
+    case F::Fdu4d:
+        if (context.limits.gpuPreviewBytes && input.seek(0)) {
+            assignScene(result, detail::readFdu4dPreview(input, pool, context, std::string(asset)));
+        } else {
+            assignScene(result, detail::readFdu4d(input, pool, context));
+        }
+        return true;
+    case F::Ply:
+        if (auto scene = detail::readPly(input, pool, context)) {
+            detail::finishDecodedScene(*scene);
+            assignScene(result, std::move(*scene));
+            return true;
+        }
+        return false;
+    default:
+        return false;
+    }
+}
+
 bool readStreamedScene(IAssetReader& reader,
                        BytePool& pool,
                        std::string_view asset,
@@ -105,10 +177,6 @@ bool readStreamedScene(IAssetReader& reader,
                        SceneLoadResult& result,
                        const SceneLoader::Now& now,
                        std::stop_token stop) {
-    const auto extension = detail::extensionOf(asset);
-    if (extension != ".fdu4d" && extension != ".ply") {
-        return false;
-    }
     const auto started = now();
     auto stream = reader.openStream(asset);
     if (!stream) {
@@ -118,16 +186,7 @@ bool readStreamedScene(IAssetReader& reader,
     const auto previousReadMs = *result.timings.readMs;
     TimedAssetStream timed(*stream, result.timings.readMs, now, stop);
     const auto decodeStarted = now();
-    if (extension == ".fdu4d") {
-        if (context.limits.gpuPreviewBytes && timed.seek(0)) {
-            assignScene(result, detail::readFdu4dPreview(timed, pool, context, std::string(asset)));
-        } else {
-            assignScene(result, detail::readFdu4d(timed, pool, context));
-        }
-    } else if (auto scene = detail::readPly(timed, pool, context)) {
-        detail::finishDecodedScene(*scene);
-        assignScene(result, std::move(*scene));
-    } else {
+    if (!decodeStream(timed, pool, asset, context, result)) {
         return false;
     }
     const auto readMs = *result.timings.readMs - previousReadMs;
@@ -142,12 +201,16 @@ void readModel(IAssetReader& reader,
                detail::DecodeContext& context,
                SceneLoadResult& result,
                const SceneLoader::Now& now,
-               std::stop_token stop) {
+               std::stop_token stop,
+               bool allowRelated) {
     if (readStreamedScene(reader, pool, asset, context, result, now, stop)) {
         return;
     }
     auto bytes = readAsset(reader, pool, asset, context.limits, result.timings, now);
     checkCancelled(stop);
+    if (!allowRelated && isPlySequence(bytes.bytes(), asset)) {
+        throw std::runtime_error("Opening external sequence frames requires a local Viewer file open");
+    }
     const auto frameAsset = firstFrame(result, bytes.bytes(), asset, context.resident, now);
     if (result.sequence) {
         bytes = {};
@@ -159,7 +222,10 @@ void readModel(IAssetReader& reader,
         checkCancelled(stop);
     }
     auto resolver = [&](std::string_view name) {
-        return reader.readRelated(asset, name, pool, context.limits.inputBytes);
+        if (!allowRelated) {
+            throw std::runtime_error("Opening external model assets requires a local Viewer file open");
+        }
+        return reader.readRelated(frameAsset, name, pool, context.limits.inputBytes);
     };
     // Associated SOG reads are part of decoding until that decoder exposes separate phases.
     StageTimer timer(result.timings.decodeMs, now);
@@ -197,8 +263,17 @@ SceneLoadResult readScene(const ModelLimits& limits,
         detail::DecodeContext context{limits, resident, {}};
         read(context, result);
         checkCancelled(stop);
-        if (result.sequence && result.scene->memory.bytes() > limits.sequenceCacheBytes) {
-            throw std::runtime_error("Sequence frame exceeds the configured cache budget");
+        if (result.sequence) {
+            if (!result.scene) {
+                throw std::runtime_error("PLY Sequence requires static frames");
+            }
+            if (result.sequence->trackedGaussians &&
+                result.scene->sourceCount() != result.sequence->trackedGaussians) {
+                throw std::runtime_error("Tracked frame does not match the declared source Gaussian count");
+            }
+            if (result.scene->memory.bytes() > limits.sequenceCacheBytes) {
+                throw std::runtime_error("Sequence frame exceeds the configured cache budget");
+            }
         }
     } catch (const std::exception& error) {
         result.scene.reset();
@@ -236,7 +311,9 @@ struct SceneLoader::Request {
     std::string asset;
     std::shared_ptr<const FduPageSource> source;
     std::vector<std::size_t> pages;
-    bool plyFrame = false;
+    std::shared_ptr<const FrameSequence> sequence;
+    std::size_t index = 0;
+    bool allowRelated = true;
 };
 
 SceneLoader::SceneLoader(IExecutor& worker,
@@ -249,19 +326,38 @@ SceneLoader::SceneLoader(IExecutor& worker,
     : limits_(limits), resident_(limits.residentBytes, available), worker_(worker), completions_(completions),
       reader_(reader), pool_(pool), now_(std::move(now)) {}
 
-bool SceneLoader::load(std::string asset, Completion completion, std::stop_token stop) {
-    return enqueue({std::move(asset), {}, {}}, std::move(completion), stop);
+bool SceneLoader::load(std::string asset, Completion completion, std::stop_token stop, bool allowRelated) {
+    Request request{};
+    request.asset = std::move(asset);
+    request.allowRelated = allowRelated;
+    return enqueue(std::move(request), std::move(completion), stop);
 }
 
-bool SceneLoader::loadPlyFrame(std::string asset, Completion completion, std::stop_token stop) {
-    return enqueue({std::move(asset), {}, {}, true}, std::move(completion), stop);
+bool SceneLoader::loadFrame(std::shared_ptr<const FrameSequence> sequence,
+                            std::size_t index,
+                            Completion completion,
+                            std::stop_token stop) {
+    if (!sequence || index >= sequence->frames.size()) {
+        return false;
+    }
+    Request request{};
+    request.asset = sequence->assetAt(index);
+    request.sequence = std::move(sequence);
+    request.index = index;
+    return enqueue(std::move(request), std::move(completion), stop);
 }
 
 bool SceneLoader::loadFduPages(std::shared_ptr<const FduPageSource> source,
                                std::vector<std::size_t> pages,
                                Completion completion,
                                std::stop_token stop) {
-    return source && enqueue({{}, std::move(source), std::move(pages)}, std::move(completion), stop);
+    if (!source) {
+        return false;
+    }
+    Request request{};
+    request.source = std::move(source);
+    request.pages = std::move(pages);
+    return enqueue(std::move(request), std::move(completion), stop);
 }
 
 bool SceneLoader::enqueue(Request request, Completion completion, std::stop_token stop) {
@@ -303,9 +399,25 @@ bool SceneLoader::enqueue(Request request, Completion completion, std::stop_toke
                                  stop,
                                  std::move(request.source),
                                  std::move(request.pages));
+                } else if (request.sequence && request.sequence->source) {
+                    auto stream = reader->openStream(request.asset);
+                    detail::require(bool(stream), "Indexed model requires a seekable asset stream");
+                    TimedAssetStream timed(*stream, result.timings.readMs, now, stop);
+                    const auto began = now();
+                    readIndexedFrame(timed, *request.sequence, context, result, request.index);
+                    result.timings.decodeMs =
+                        std::max(0., milliseconds(began, now()) - result.timings.readMs.value_or(0.));
                 } else {
-                    context.plyPreview = request.plyFrame && limits.plySequencePreview;
-                    readModel(*reader, *pool, request.asset, context, result, now, stop);
+                    context.plyPreview = request.sequence && limits.plySequencePreview;
+                    context.staticFrame = bool(request.sequence);
+                    readModel(*reader,
+                              *pool,
+                              request.asset,
+                              context,
+                              result,
+                              now,
+                              stop,
+                              request.allowRelated && !request.sequence);
                     if (result.fdu4d) {
                         StageTimer timer(result.timings.decodeMs, now);
                         result.openingBounds =
@@ -332,7 +444,7 @@ SceneLoader::ExportReader SceneLoader::exportReader() const {
             if (source) {
                 readFduPages(*reader, *pool, context, result, now, stop, std::move(source), {page});
             } else {
-                readModel(*reader, *pool, asset, context, result, now, stop);
+                readModel(*reader, *pool, asset, context, result, now, stop, true);
             }
         });
     };

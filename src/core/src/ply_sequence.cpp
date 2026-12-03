@@ -1,4 +1,5 @@
 #include <orbelio/core/ply_sequence.hpp>
+#include "model_decode_internal.hpp"
 #include <json/json.h>
 #include <algorithm>
 #include <cmath>
@@ -63,10 +64,12 @@ std::string frameAsset(std::string_view asset, const Json::Value& value) {
 }
 
 bool isPlySequence(std::span<const std::byte> bytes, std::string_view asset) {
-    if (asset.ends_with(".gsseq")) {
+    using F = detail::ModelFormat;
+    const auto format = detail::modelFormat(bytes.first(std::min(bytes.size(), 64uz)), asset);
+    if (format == F::Sequence) {
         return true;
     }
-    if (!asset.ends_with(".json") || bytes.size() > manifestByteLimit) {
+    if (format != F::Json || bytes.size() > manifestByteLimit) {
         return false;
     }
     const auto root = manifestJson(bytes);
@@ -89,6 +92,13 @@ PlySequence decodePlySequence(std::span<const std::byte> bytes,
     result.memory =
         resident.reserve(bytes.size() + entries.size() * (sizeof(SequenceFrame) + asset.size() + 1));
     result.endTimeSeconds = finiteTime(root["endTimeSeconds"]);
+    if (root.isMember("trackedGaussians")) {
+        const auto& count = root["trackedGaussians"];
+        if (!count.isUInt() || count.asUInt() == 0) {
+            throw std::runtime_error("Tracked PLY sequence requires a positive source Gaussian count");
+        }
+        result.trackedGaussians = count.asUInt();
+    }
     result.frames.reserve(entries.size());
     double previous = -1;
     for (const auto& entry : entries) {
@@ -105,34 +115,4 @@ PlySequence decodePlySequence(std::span<const std::byte> bytes,
     return result;
 }
 
-double PlySequence::clampTime(double time) const {
-    if (!std::isfinite(time) || frames.empty()) {
-        throw std::invalid_argument("Sequence time must be finite and the sequence non-empty");
-    }
-    return std::clamp(time, frames.front().timestampSeconds, endTimeSeconds);
-}
-
-std::size_t PlySequence::frameAt(double time) const {
-    time = clampTime(time);
-    const auto next =
-        std::upper_bound(frames.begin(), frames.end(), time, [](double value, const auto& frame) {
-            return value < frame.timestampSeconds;
-        });
-    return next == frames.begin() ? 0 : std::size_t(next - frames.begin() - 1);
-}
-
-double PlySequence::advance(double time, double seconds, bool loop) const {
-    if (!std::isfinite(seconds) || seconds < 0) {
-        throw std::invalid_argument("Playback delta must be finite and non-negative");
-    }
-    time = clampTime(time);
-    const auto start = frames.front().timestampSeconds;
-    if (!loop) {
-        return seconds >= endTimeSeconds - time ? endTimeSeconds : time + seconds;
-    }
-    const auto duration = endTimeSeconds - start;
-    const auto delta = std::fmod(seconds, duration);
-    const auto remaining = endTimeSeconds - time;
-    return delta >= remaining ? start + (delta - remaining) : time + delta;
-}
 }

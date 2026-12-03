@@ -19,6 +19,8 @@ public:
     Change select(const FrameState& frame, const GaussianTemporalView& temporal);
     void reserveModel(std::size_t end);
     std::size_t uploadEnd(const FrameState& frame) const;
+    bool canUploadSequenceFrame(const FrameState& frame) const;
+    void releaseStaging();
     void reserveUpload(std::size_t end);
     void recordUpload(VkCommandBuffer command, std::size_t end);
     void commitUpload(std::size_t end);

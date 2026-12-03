@@ -43,10 +43,6 @@ QString editPath(const QString& path) {
     return (canonical.isEmpty() ? path : canonical) + ".orbelio-edits";
 }
 
-QString framePath(const SequenceFrame& frame) {
-    return QString::fromUtf8(frame.asset.data(), qsizetype(frame.asset.size()));
-}
-
 void configure(QDataStream& stream) {
     stream.setVersion(QDataStream::Qt_6_0);
     stream.setFloatingPointPrecision(QDataStream::SinglePrecision);
@@ -54,7 +50,7 @@ void configure(QDataStream& stream) {
 }
 
 GaussianEditFile loadGaussianEdits(const QString& path,
-                                   const PlySequence* sequence,
+                                   const FrameSequence* sequence,
                                    std::size_t sourceCount) {
     QFile file(editPath(path));
     if (!file.exists()) {
@@ -95,7 +91,7 @@ GaussianEditFile loadGaussianEdits(const QString& path,
         std::optional<double> scope;
         if (sequence) {
             const auto& entry = sequence->frames[frame];
-            if (stamp(framePath(entry)) != frameStamp) {
+            if (stamp(QString::fromUtf8(sequence->assetAt(frame))) != frameStamp) {
                 return invalid;
             }
             scope = entry.timestampSeconds;
@@ -184,7 +180,7 @@ GaussianEditFile loadGaussianEdits(const QString& path,
 }
 
 QString saveGaussianEdits(const QString& path,
-                          const PlySequence* sequence,
+                          const FrameSequence* sequence,
                           const GaussianEditDocument* document) {
     const auto source = stamp(path);
     if (!source) {
@@ -214,9 +210,9 @@ QString saveGaussianEdits(const QString& path,
             if (sequence && scope) {
                 const auto frame = sequence->frameAt(*scope);
                 const auto& entry = sequence->frames[frame];
-                const auto current = stamp(framePath(entry));
+                const auto current = stamp(QString::fromUtf8(sequence->assetAt(frame)));
                 if (!current || entry.timestampSeconds != *scope) {
-                    return QStringLiteral("编辑的 PLY 帧不可用");
+                    return QStringLiteral("编辑的序列帧不可用");
                 }
                 identity = *current;
                 index = quint32(frame);

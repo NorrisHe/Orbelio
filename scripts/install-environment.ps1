@@ -1,6 +1,7 @@
 param(
     [string]$MsysRoot = 'C:\msys64',
-    [ValidateSet('mingw64','ucrt64')][string]$Environment = 'mingw64'
+    [ValidateSet('mingw64','ucrt64')][string]$Environment = 'mingw64',
+    [string]$VcpkgToolCache
 )
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
@@ -21,9 +22,13 @@ if (-not (Test-Path -LiteralPath $taskVcpkg)) {
     if ($LASTEXITCODE -ne 0) { throw 'vcpkg baseline checkout failed' }
 }
 $taskActual = git -C $taskVcpkg rev-parse HEAD
-if ($taskActual.Trim() -ne $taskBaseline) { throw "Existing vcpkg checkout differs from the pinned baseline. Inspect $taskVcpkg before changing it." }
-& (Join-Path $taskVcpkg 'bootstrap-vcpkg.bat') -disableMetrics
-if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed' }
+if ($LASTEXITCODE -ne 0 -or $taskActual.Trim() -ne $taskBaseline) { throw "Existing vcpkg checkout differs from the pinned baseline. Inspect $taskVcpkg before changing it." }
+if ($VcpkgToolCache) {
+    & "$PSScriptRoot\install-vcpkg-tool.ps1" -VcpkgRoot $taskVcpkg -Cache $VcpkgToolCache
+} else {
+    & (Join-Path $taskVcpkg 'bootstrap-vcpkg.bat') -disableMetrics
+    if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed' }
+}
 Push-Location $taskRoot
 try {
     & (Join-Path $taskVcpkg 'vcpkg.exe') install --triplet x64-mingw-dynamic --host-triplet x64-mingw-dynamic --x-install-root=.tools/installed

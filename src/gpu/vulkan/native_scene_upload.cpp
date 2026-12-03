@@ -20,6 +20,7 @@ constexpr std::size_t positionBytes = 4 * sizeof(float);
 constexpr std::size_t orientationBytes = 8 * sizeof(float);
 constexpr auto previewSelectionSeconds = .25;
 constexpr std::size_t previewSamplesPerPage = 256;
+constexpr std::size_t maximumSequenceStagingBytes = 32uz * 1024 * 1024;
 constexpr VkBufferUsageFlags physicalBufferUsage =
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 constexpr VkBufferUsageFlags modelBufferUsage = physicalBufferUsage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -379,6 +380,15 @@ std::size_t NativeSceneUpload::uploadEnd(const FrameState& frame) const {
     const auto batch = frame.renderSettings.uploadGaussiansPerFrame;
     return batch ? std::min(targetCount_, uploadedCount_ + batch) : targetCount_;
 }
+
+bool NativeSceneUpload::canUploadSequenceFrame(const FrameState& frame) const {
+    return frame.sequenceIsTracked && !frame.renderSettings.sequencePreview && !limitedPreview() &&
+           frame.renderSettings.uploadGaussiansPerFrame == RenderSettings::defaultUploadGaussiansPerFrame &&
+           targetCount_ - uploadedCount_ > frame.renderSettings.uploadGaussiansPerFrame &&
+           requiredStagingBytes(targetCount_) <= maximumSequenceStagingBytes;
+}
+
+void NativeSceneUpload::releaseStaging() { destroyBuffer(allocator_, staging_); }
 
 std::size_t NativeSceneUpload::nextMissingPage(std::size_t begin, std::size_t end) const {
     for (auto offset = begin; offset < end; offset += pageGaussians) {

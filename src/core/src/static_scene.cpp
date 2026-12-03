@@ -56,31 +56,25 @@ double buildFramingWeights(const StaticScene& scene, std::vector<float>& weights
     return total;
 }
 
-void fitWeightedAxis(FramingBounds& bounds,
-                     std::size_t component,
-                     std::vector<WeightedCoordinate>& coordinates,
-                     double totalWeight) {
-    std::sort(coordinates.begin(), coordinates.end(), [](const auto& first, const auto& second) {
-        return first.position < second.position;
-    });
-    double cumulative = 0;
-    float low = coordinates.front().position;
-    float high = coordinates.back().position;
-    bool lowReached = false;
-    const auto lowWeight = totalWeight * framingWeightTailFraction;
-    const auto highWeight = totalWeight * (1. - framingWeightTailFraction);
-    for (const auto& coordinate : coordinates) {
-        cumulative += coordinate.weight;
-        if (!lowReached && cumulative >= lowWeight) {
-            low = coordinate.position;
-            lowReached = true;
+float weightedRank(std::span<WeightedCoordinate> coordinates, double weight) {
+    while (coordinates.size() > 1) {
+        const auto pivot = coordinates.size() / 2;
+        std::ranges::nth_element(coordinates, coordinates.begin() + pivot, {}, &WeightedCoordinate::position);
+        const auto left = coordinates.first(pivot);
+        double preceding = 0;
+        for (const auto& coordinate : left) {
+            preceding += coordinate.weight;
         }
-        if (cumulative >= highWeight) {
-            high = coordinate.position;
-            break;
+        if (weight <= preceding) {
+            coordinates = left;
+        } else if (weight <= preceding + coordinates[pivot].weight || coordinates.size() == pivot + 1) {
+            return coordinates[pivot].position;
+        } else {
+            weight -= preceding + coordinates[pivot].weight;
+            coordinates = coordinates.subspan(pivot + 1);
         }
     }
-    bounds.setAxis(component, low, high);
+    return coordinates.front().position;
 }
 
 FramingBounds fitDetailBounds(const StaticScene& scene, std::vector<float>& weights) {
@@ -91,9 +85,25 @@ FramingBounds fitDetailBounds(const StaticScene& scene, std::vector<float>& weig
         for (std::size_t index = 0; index < weights.size(); ++index) {
             coordinates[index] = {scene.positions[index * 3 + component], weights[index]};
         }
-        fitWeightedAxis(bounds, component, coordinates, totalWeight);
+        const auto low = weightedRank(coordinates, totalWeight * framingWeightTailFraction);
+        const auto high = weightedRank(coordinates, totalWeight * (1 - framingWeightTailFraction));
+        bounds.setAxis(component, low, high);
     }
     return bounds;
+}
+
+void selectFramingRanks(std::span<float> values, std::span<const std::size_t> ranks, std::size_t origin) {
+    if (ranks.empty() || values.size() < 2) {
+        return;
+    }
+    const auto middle = ranks.size() / 2;
+    const auto rank = ranks[middle];
+    const auto partition = rank - origin;
+    std::nth_element(values.begin(), values.begin() + partition, values.end());
+    const auto lower = std::lower_bound(ranks.begin(), ranks.begin() + middle, rank) - ranks.begin();
+    const auto upper = std::upper_bound(ranks.begin() + middle + 1, ranks.end(), rank) - ranks.begin();
+    selectFramingRanks(values.first(partition), ranks.first(lower), origin);
+    selectFramingRanks(values.subspan(partition + 1), ranks.subspan(upper), rank + 1);
 }
 
 void fitRobustBounds(StaticScene& scene, std::size_t count) {
@@ -102,16 +112,20 @@ void fitRobustBounds(StaticScene& scene, std::size_t count) {
     FramingBounds central{};
     CenterBounds exact{};
     std::vector<float> axis(count);
+    const std::array ranks{count / outlierTrim,
+                           count / centralFramingTrim,
+                           count - 1 - count / centralFramingTrim,
+                           count - 1 - count / outlierTrim};
     for (int component = 0; component < 3; ++component) {
         for (std::size_t splat = 0; splat < count; ++splat) {
             axis[splat] = scene.positions[3 * splat + component];
         }
-        std::sort(axis.begin(), axis.end());
-        exact.minimum[component] = axis.front();
-        exact.maximum[component] = axis.back();
-        outer.setAxis(component, axis[count / outlierTrim], axis[count - 1 - count / outlierTrim]);
-        central.setAxis(
-            component, axis[count / centralFramingTrim], axis[count - 1 - count / centralFramingTrim]);
+        const auto [minimum, maximum] = std::minmax_element(axis.begin(), axis.end());
+        exact.minimum[component] = *minimum;
+        exact.maximum[component] = *maximum;
+        selectFramingRanks(axis, ranks, 0);
+        outer.setAxis(component, axis[ranks[0]], axis[ranks[3]]);
+        central.setAxis(component, axis[ranks[1]], axis[ranks[2]]);
     }
     // A separated background shell requires framing the dense detail, rather than the whole environment.
     const auto framing =

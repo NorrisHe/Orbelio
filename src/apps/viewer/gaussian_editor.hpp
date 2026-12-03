@@ -103,7 +103,11 @@ Q_SIGNALS:
     void exportChanged();
 
 private:
-    void finish(std::uint64_t request, GaussianSelection result, int change, QString error);
+    void finish(std::uint64_t request,
+                std::optional<double> sampledFrame,
+                GaussianSelection result,
+                int change,
+                QString error);
     void updateMarkers();
     bool applySelection(std::vector<std::size_t> hits, int change);
     void cancelPending();
@@ -158,7 +162,7 @@ private:
     IExecutor& completions_;
     std::optional<std::stop_source> pending_;
     std::uint64_t request_ = 0;
-    std::optional<double> plyFrameTime_;
+    std::optional<double> selectionScope_;
     std::optional<double> observedEditScope_;
     std::vector<std::size_t> selected_;
     std::vector<TransformChange> undo_;

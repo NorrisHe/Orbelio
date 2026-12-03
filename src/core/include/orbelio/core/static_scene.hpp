@@ -26,6 +26,7 @@ struct StaticScene {
     std::vector<float> shRest; // Per Gaussian, coefficient-major RGB; DC is stored separately in sh0.
     unsigned shDegree = 0;
     bool antialiased = false;
+    bool usesPrecomputedRgb = false;
     std::string format = "Compressed PLY";
     std::array<float, 3> center{};
     float radius = 1;

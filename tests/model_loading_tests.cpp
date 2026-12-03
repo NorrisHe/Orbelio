@@ -2,6 +2,7 @@
 #include <asset_reader.hpp>
 #include <gaussian_export.hpp>
 #include "fdu_fixture.hpp"
+#include "dynamic_npz_fixture.hpp"
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QDateTime>
@@ -141,6 +142,28 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     viewport.setSequenceFrame(ply, 0);
     require(viewport.frame(0, 100, 100).transforms->at(0).offset == translation,
             "Returning to an edited PLY frame lost its translation");
+
+    editor.reset();
+    viewport.setSequenceFrame(ply, 0, true);
+    observe();
+    editor.select({0, 0}, {1, 1}, 0, 0);
+    worker.runOne();
+    completions.runOne();
+    const auto trackedMarkers = editor.markers();
+    editor.select({0, 0}, {0, 0}, 0, 0);
+    auto laterPly = std::make_shared<orbelio::StaticScene>();
+    laterPly->positions = {-.5f, 0, 0};
+    laterPly->opacityLogits = {1};
+    viewport.setSequenceFrame(laterPly, 1, true);
+    observe();
+    worker.runOne();
+    completions.runOne();
+    require(editor.count() == 1 && !editor.busy() && !editor.markers().empty() &&
+                editor.markers() != trackedMarkers,
+            "A tracked PLY seek lost the selected identity or applied an obsolete query");
+    require(!viewport.frame(0, 100, 100).transforms && editor.translate(.25, 0, 0) &&
+                viewport.transforms(1.)->at(0).offset == translation && !viewport.transforms(std::nullopt),
+            "Tracked selection must still commit edits to the current PLY frame");
 
     editor.reset();
     auto fdu = std::make_shared<orbelio::Fdu4dScene>();
@@ -485,6 +508,39 @@ void gaussianEditsSaveAndReopenWithTheirSourceFrames() {
             "Version one translation did not survive the file format update");
 }
 
+void trackedSequencesRejectFramesWithDifferentCounts() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create tracked sequence fixture directory");
+    const auto manifest = directory.filePath("scene.gsseq");
+    require(QFile::copy(guitarPath, directory.filePath("first.ply")) &&
+                QFile::copy(bikerPath, directory.filePath("second.ply")),
+            "Could not stage tracked sequence fixtures");
+    const auto writeManifest = [&](std::size_t count) {
+        QFile file(manifest);
+        const QByteArray contents =
+            R"({"schema":"orbelio.ply-sequence","version":1,"endTimeSeconds":2,"trackedGaussians":)" +
+            QByteArray::number(qulonglong(count)) +
+            R"(,"frames":[{"timestampSeconds":0,"path":"first.ply"},{"timestampSeconds":1,"path":"second.ply"}]})";
+        require(file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size(),
+                "Could not write the tracked sequence manifest");
+    };
+    Fixture fixture;
+    writeManifest(bikerCount);
+    fixture.model->loadModel(manifest);
+    fixture.completeRead();
+    require(fixture.model->loadState() == "Error" && !fixture.model->hasScene(),
+            "A first frame with the wrong count was accepted");
+    writeManifest(guitarCount);
+    fixture.loadReady(manifest);
+    auto& player = fixture.model->sequencePlayer();
+    player.seek(1);
+    fixture.completeRead();
+    require(player.error().contains("declared source Gaussian count") &&
+                fixture.viewport.gaussianCount() == guitarCount && player.frameTime() == 0 &&
+                fixture.viewport.content().sequenceIsTracked,
+            "A mismatched tracked frame replaced the valid frame or lost the sequence identity");
+}
+
 void latestRequestWinsWithBoundedQueues() {
     Fixture fixture;
     fixture.model->loadModel(guitarPath);
@@ -682,19 +738,108 @@ void admissionAndBudgetsFailWithoutPoisoningTheSession() {
     fixture.loadReady(bikerPath);
 }
 
-void checkpointRequiresConversionBeforeReading() {
+void unsupportedCheckpointKeepsLastScene() {
     Fixture fixture;
+    QTemporaryDir directory;
+    const auto checkpoint = directory.filePath("unsupported.PTH");
+    QFile source(checkpoint);
+    require(source.open(QIODevice::WriteOnly) && source.write("legacy checkpoint") > 0,
+            "Cannot create checkpoint fixture");
+    source.close();
     fixture.loadReady(guitarPath);
     fixture.model->loadModel(bikerPath);
-    fixture.model->loadModel("sear_steak.PTH");
+    fixture.model->loadModel(checkpoint);
+    fixture.completeRead();
+    fixture.completeRead();
     require(fixture.model->loadState() == "Error" && fixture.model->ioStatus().contains("convert_fdu4d.py") &&
                 fixture.model->ioStatus().contains(".fdu4d"),
             "Viewer did not explain how to open the checkpoint");
-    fixture.completeRead();
-    require(fixture.worker.tasks.empty() && fixture.reader.paths == QStringList{guitarPath} &&
+    require(fixture.worker.tasks.empty() && fixture.reader.paths == QStringList{guitarPath, checkpoint} &&
                 fixture.model->loadState() == "Error" && fixture.model->modelPath() == guitarPath,
-            "Checkpoint was read or an obsolete result replaced the displayed scene");
+            "An obsolete read or unsupported checkpoint replaced the displayed scene");
     fixture.loadReady(bikerPath);
+}
+
+void nativeDynamicArchiveIsIdentifiedAndSeekable() {
+    QTemporaryDir directory;
+    for (const bool compressed : {false, true}) {
+        const auto path = directory.filePath(compressed ? "动态模型.NPZ" : "model.bin");
+        dynamicFixture::write(path, compressed, false);
+        Fixture fixture;
+        fixture.reader.streams = true;
+        fixture.loadReady(path);
+        auto& player = fixture.model->sequencePlayer();
+        require(player.frameCount() == 3 && fixture.viewport.content().sequenceIsTracked &&
+                    fixture.model->inspector()["hasStableIds"].toBool() &&
+                    fixture.model->inspector()["format"] == "Dynamic 3D Gaussians" &&
+                    fixture.viewport.camera().yawDegrees == 180,
+                "Native archive was not identified as tracked or lost its opening camera");
+        require(fixture.viewport.content().scene->rotations.front() == 1.f,
+                "Native rotations were not normalized");
+        require(fixture.viewport.frame(0, 640, 360).renderSettings == fixture.viewport.renderSettings(),
+                "The viewport snapshot replaced the requested settings with a backend choice");
+        while (!fixture.worker.tasks.empty()) {
+            fixture.completeRead();
+        }
+        player.seek(.1);
+        fixture.completeRead();
+        fixture.completeFrame();
+        require(player.frameIndex() == 2 && fixture.viewport.content().scene->positions[0] == -3.f &&
+                    fixture.viewport.content().scene->sh0[0] < -2,
+                "Native seek did not read the correct positions and signed RGB");
+        player.seek(0);
+        fixture.completeFrame();
+        require(player.frameIndex() == 0 && fixture.viewport.content().scene->positions[0] == -1.f,
+                "Native sequence could not seek in reverse");
+        const auto bad = directory.filePath("invalid.npz");
+        dynamicFixture::write(bad, compressed, true);
+        fixture.model->loadModel(bad);
+        fixture.completeRead();
+        require(fixture.model->loadState() == "Error" &&
+                    fixture.model->ioStatus().contains("shapes disagree") &&
+                    fixture.model->modelPath() == path,
+                "Malformed archive replaced the last good scene");
+    }
+}
+
+void standaloneOpenRejectsExternalFrameReferences() {
+    QTemporaryDir directory;
+    const auto mislabeled = directory.filePath("sequence.ply");
+    QFile file(mislabeled);
+    require(file.open(QIODevice::WriteOnly) &&
+                file.write(R"({"schema":"orbelio.ply-sequence","version":1,"endTimeSeconds":1,
+                               "frames":[{"path":"outside.ply","timestampSeconds":0}]})") > 0,
+            "Cannot create renamed manifest fixture");
+    file.close();
+    Fixture fixture;
+    fixture.loadReady(guitarPath);
+    fixture.model->loadModel(mislabeled, false);
+    fixture.completeRead();
+    require(fixture.model->loadState() == "Error" && fixture.model->modelPath() == guitarPath &&
+                fixture.model->ioStatus().contains("external sequence frames") &&
+                fixture.reader.paths == QStringList{guitarPath, mislabeled},
+            "Standalone open followed paths from a renamed sequence manifest");
+}
+
+void nativePrefetchReplacesOldFramesWithinBudget() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath("tracked.npz");
+    dynamicFixture::write(path, false, false);
+    orbelio::ModelLimits limits{};
+    limits.sequenceCacheBytes = 2 * 14 * sizeof(float);
+    Fixture fixture(limits);
+    fixture.reader.streams = true;
+    fixture.loadReady(path);
+    auto& player = fixture.model->sequencePlayer();
+    player.setPlaying(true);
+    fixture.completeRead();
+    require(player.statistics()["prefetchedFrames"].toInt() == 1 &&
+                player.statistics()["cacheBytes"].toULongLong() == limits.sequenceCacheBytes,
+            "Native frame prefetch failed to reuse a full sequence cache");
+    player.seek(.05);
+    fixture.completeFrame();
+    require(fixture.worker.tasks.empty() && player.frameIndex() == 1 && player.cacheHits() == 1,
+            "The current timeline did not consume the prefetched frame");
 }
 
 void failedUploadRestoresThePreviousSceneAndCamera() {
@@ -791,6 +936,7 @@ int main(int argc, char** argv) {
         fduInspectorMeasuresOnlyItsCurrentEditedTime();
         gaussianPlyExportBakesEditsAndStreamsFduPages();
         gaussianEditsSaveAndReopenWithTheirSourceFrames();
+        trackedSequencesRejectFramesWithDifferentCounts();
         latestRequestWinsWithBoundedQueues();
         failurePreservesSceneAndRetryResetsCamera();
         openingViewsPersistAndStayWithTheirModels();
@@ -798,7 +944,10 @@ int main(int argc, char** argv) {
         unloadInvalidatesReadAndQueuedResult();
         invalidDropSupersedesLoadingAndUnicodePathsWork();
         admissionAndBudgetsFailWithoutPoisoningTheSession();
-        checkpointRequiresConversionBeforeReading();
+        unsupportedCheckpointKeepsLastScene();
+        nativeDynamicArchiveIsIdentifiedAndSeekable();
+        standaloneOpenRejectsExternalFrameReferences();
+        nativePrefetchReplacesOldFramesWithinBudget();
         failedUploadRestoresThePreviousSceneAndCamera();
         closingDropsLateCompletions();
         inspectorTracksCommittedAssetsAndRangeSettings();

@@ -192,7 +192,7 @@ void GaussianEditor::cancelPending() {
 void GaussianEditor::clear() {
     cancelDrag();
     cancelPending();
-    plyFrameTime_.reset();
+    selectionScope_.reset();
     selected_.clear();
     markers_.clear();
     centroid_.reset();
@@ -210,7 +210,8 @@ void GaussianEditor::reset() {
 }
 
 bool GaussianEditor::selectionIsCurrent() const {
-    return viewport_.hasScene() && !selected_.empty() && !busy() && viewport_.editScope() == plyFrameTime_;
+    return viewport_.hasScene() && !selected_.empty() && !busy() &&
+           viewport_.selectionScope() == selectionScope_;
 }
 
 bool GaussianEditor::translate(double x, double y, double z) {
@@ -267,7 +268,7 @@ bool GaussianEditor::changeShCoefficient(int index, std::optional<std::array<flo
     if (drag_ || !selectionIsCurrent() || index < 0 || unsigned(index) >= (degree + 1) * (degree + 1)) {
         return false;
     }
-    const auto before = viewport_.transforms(plyFrameTime_);
+    const auto before = viewport_.transforms(viewport_.editScope());
     std::map<const GaussianShOverrides*, std::shared_ptr<const GaussianShOverrides>> revisions;
     return commitTransform(
         before, revise(before, selected_, [&](GaussianTransform& edit) {
@@ -301,7 +302,7 @@ bool GaussianEditor::changeOpacity(std::optional<float> opacity) {
     if (drag_ || !selectionIsCurrent()) {
         return false;
     }
-    const auto before = viewport_.transforms(plyFrameTime_);
+    const auto before = viewport_.transforms(viewport_.editScope());
     return commitTransform(before,
                            revise(before, selected_, [opacity](auto& edit) { edit.opacity = opacity; }));
 }
@@ -314,7 +315,7 @@ bool GaussianEditor::suppressSelection(GaussianVisibility visibility) {
     if (drag_ || !selectionIsCurrent()) {
         return false;
     }
-    const auto before = viewport_.transforms(plyFrameTime_);
+    const auto before = viewport_.transforms(viewport_.editScope());
     return commitTransform(before, revise(before, selected_, [visibility](auto& edit) {
                                if (edit.visibility != GaussianVisibility::Deleted) {
                                    edit.visibility = visibility;
@@ -391,7 +392,7 @@ bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCent
         }
         delta = aroundPoint(delta, *center);
     }
-    const auto before = viewport_.transforms(plyFrameTime_);
+    const auto before = viewport_.transforms(viewport_.editScope());
     return commitTransform(before, transformed(before, delta));
 }
 
@@ -459,7 +460,7 @@ bool GaussianEditor::checkEditBudget(std::optional<double> scope, std::size_t co
 
 bool GaussianEditor::commitTransform(std::shared_ptr<const GaussianTransforms> before,
                                      std::shared_ptr<const GaussianTransforms> after) {
-    return commitEdit(plyFrameTime_, std::move(before), std::move(after));
+    return commitEdit(viewport_.editScope(), std::move(before), std::move(after));
 }
 
 bool GaussianEditor::commitEdit(std::optional<double> scope,
@@ -542,7 +543,7 @@ bool GaussianEditor::beginDrag(int kind, QPointF location) {
                  .width = state.width,
                  .height = state.height,
                  .centroid = *center,
-                 .before = viewport_.transforms(plyFrameTime_),
+                 .before = viewport_.transforms(viewport_.editScope()),
                  .after = {},
                  .delta = {}};
     Q_EMIT changed();
@@ -634,7 +635,7 @@ void GaussianEditor::cancelDrag() {
 void GaussianEditor::publish() {
     cancelPending();
     error_.clear();
-    if (viewport_.editScope() != plyFrameTime_) {
+    if (viewport_.selectionScope() != selectionScope_) {
         clear();
     } else {
         updateCentroid();
@@ -648,10 +649,9 @@ void GaussianEditor::observeFrame(const FrameStats& stats) {
     if (stats.sceneVersion != viewport_.sceneVersion() || !stats.viewportWidth || !stats.viewportHeight) {
         return;
     }
-    const auto content = viewport_.content();
     const auto scope = viewport_.editScope();
     const bool editScopeChanged = scope != std::exchange(observedEditScope_, scope);
-    if (content.scene && content.sequenceTime && plyFrameTime_ && content.sequenceTime != plyFrameTime_) {
+    if (selectionScope_ && viewport_.selectionScope() != selectionScope_) {
         clear();
     }
     if (drag_ && (drag_->sceneVersion != viewport_.sceneVersion() || drag_->width != stats.viewportWidth ||
@@ -683,13 +683,17 @@ void GaussianEditor::select(QPointF first, QPointF last, int change, double clic
         !std::isfinite(last.x()) || !std::isfinite(last.y()) || !std::isfinite(clickRadius)) {
         return;
     }
+    const auto selectionScope = viewport_.selectionScope();
+    if (selectionScope_ != selectionScope) {
+        clear();
+    }
     cancelPending();
     pending_.emplace();
     const auto request = request_;
     const auto stop = pending_->get_token();
     const auto state = frame();
-    const auto content = viewport_.content();
-    plyFrameTime_ = content.scene ? content.sequenceTime : std::nullopt;
+    const auto sampledFrame = viewport_.editScope();
+    selectionScope_ = selectionScope;
     const auto pixel = [this](QPointF p) {
         return std::array{float(p.x() * width_), float(p.y() * height_)};
     };
@@ -699,7 +703,7 @@ void GaussianEditor::select(QPointF first, QPointF last, int change, double clic
     auto* completions = &completions_;
     error_.clear();
     const bool accepted = worker_.tryPost(
-        [receiver, completions, state, rectangle, radius, request, change, stop] {
+        [receiver, completions, state, rectangle, radius, request, sampledFrame, change, stop] {
             GaussianSelection result;
             QString error;
             try {
@@ -711,11 +715,12 @@ void GaussianEditor::select(QPointF first, QPointF last, int change, double clic
             if (stop.stop_requested()) {
                 return;
             }
-            completions->tryPost([receiver, request, change, result = std::move(result), error]() mutable {
-                if (receiver) {
-                    receiver->finish(request, std::move(result), change, error);
-                }
-            });
+            completions->tryPost(
+                [receiver, request, sampledFrame, change, result = std::move(result), error]() mutable {
+                    if (receiver) {
+                        receiver->finish(request, sampledFrame, std::move(result), change, error);
+                    }
+                });
         },
         sizeof(state) + sizeof(rectangle));
     if (!accepted) {
@@ -743,14 +748,21 @@ bool GaussianEditor::applySelection(std::vector<std::size_t> hits, int change) {
     return true;
 }
 
-void GaussianEditor::finish(std::uint64_t request, GaussianSelection result, int change, QString error) {
+void GaussianEditor::finish(std::uint64_t request,
+                            std::optional<double> sampledFrame,
+                            GaussianSelection result,
+                            int change,
+                            QString error) {
     if (request != request_) {
         return;
     }
     pending_.reset();
-    const auto content = viewport_.content();
-    if (content.scene && content.sequenceTime != plyFrameTime_) {
-        clear();
+    if (viewport_.editScope() != sampledFrame) {
+        if (viewport_.selectionScope() != selectionScope_) {
+            clear();
+        } else {
+            Q_EMIT changed();
+        }
         return;
     }
     error_ = std::move(error);

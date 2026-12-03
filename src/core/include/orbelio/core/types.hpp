@@ -59,6 +59,7 @@ struct FrameState {
     RenderSettings renderSettings;
     std::shared_ptr<const GaussianTransforms> transforms;
     std::shared_ptr<const GaussianCrop> crop;
+    bool sequenceIsTracked = false;
 };
 
 struct PoolStats {
