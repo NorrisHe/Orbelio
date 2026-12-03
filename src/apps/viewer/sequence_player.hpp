@@ -37,7 +37,7 @@ public:
 
     bool active() const { return sequence_ || fdu4d_; }
 
-    const PlySequence* plySequence() const { return sequence_.get(); }
+    const FrameSequence* frameSequence() const { return sequence_.get(); }
 
     bool playing() const { return timer_.isActive(); }
 
@@ -95,10 +95,10 @@ public:
     }
 
     QString frameAsset() const {
-        return sequence_ ? QString::fromStdString(sequence_->frames[displayedIndex_].asset) : QString{};
+        return sequence_ ? QString::fromUtf8(sequence_->assetAt(displayedIndex_)) : QString{};
     }
 
-    void activate(std::shared_ptr<const PlySequence> sequence, std::shared_ptr<const StaticScene> first);
+    void activate(std::shared_ptr<const FrameSequence> sequence, std::shared_ptr<const StaticScene> first);
     void activateFdu4d(std::shared_ptr<const Fdu4dScene> scene);
     void suspend();
     void resume();
@@ -177,7 +177,7 @@ private:
     bool evictOldestUnused();
     SceneLoader& loader_;
     ViewportState& viewport_;
-    std::shared_ptr<const PlySequence> sequence_;
+    std::shared_ptr<const FrameSequence> sequence_;
     std::shared_ptr<const Fdu4dScene> fdu4d_;
     std::shared_ptr<const Fdu4dScene> prefetchedFdu_;
     std::optional<double> fduSelectionTime_;

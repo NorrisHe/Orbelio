@@ -710,7 +710,7 @@ void seekMetricsRequireTheMatchingCompletedTarget() {
     Fixture fixture;
     orbelio::SceneLoader::Clock::time_point time{};
     orbelio::SequencePlayer player(fixture.loader, fixture.viewport, nullptr, [&] { return time; });
-    auto sequence = std::make_shared<orbelio::PlySequence>();
+    auto sequence = std::make_shared<orbelio::FrameSequence>();
     sequence->frames = {{0., "C:/test/0.ply"}, {.1, "C:/test/1.ply"}, {.2, "C:/test/2.ply"}};
     sequence->endTimeSeconds = .3;
     player.activate(sequence, fixture.viewport.content().scene);

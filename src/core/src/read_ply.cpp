@@ -44,6 +44,7 @@ struct Header {
     bool little = true;
     bool antialiased = false;
     bool twoDimensional = false;
+    bool usesPrecomputedRgb = false;
     std::size_t offset = 0;
     std::vector<Element> elements;
 };
@@ -125,6 +126,8 @@ void parseComment(std::string line, Header& header) {
         }
         header.antialiased = value == "1";
         header.twoDimensional = false;
+    } else if (comment == "orbelio precomputed_rgb") {
+        header.usesPrecomputedRgb = true;
     }
 }
 
@@ -684,6 +687,8 @@ StaticScene readPayload(Cursor& cursor, const Header& header, DecodeContext& con
                                               : ordinary(cursor, header, context, *vertex);
     cursor.finish();
     scene.antialiased = header.antialiased;
+    require(!header.usesPrecomputedRgb || scene.shDegree == 0, "Precomputed PLY RGB requires SH0");
+    scene.usesPrecomputedRgb = header.usesPrecomputedRgb;
     return scene;
 }
 }

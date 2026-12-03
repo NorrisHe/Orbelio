@@ -24,7 +24,7 @@ vec3 color(uint index, vec3 relative) {
         factors = cos(vec2(6.28318530718,12.56637061436)*phase);
     }
     vec3 result = vec3(0.5)+0.2820947918*harmonic(first,0,width,temporalDegree,factors);
-    if (degree==0) return max(result,vec3(0));
+    if (degree==0) return (p.controls.w&32u)!=0 ? result : max(result,vec3(0));
     // Avoid overflow in normalize's squared length for distant calibrated cameras.
     vec3 v = normalize(relative / max(max(abs(relative.x),abs(relative.y)),abs(relative.z)));
     float x = v.x;

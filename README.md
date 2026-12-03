@@ -21,6 +21,7 @@ Extract the portable Windows x64 package and run `orbelio_viewer.exe` from the e
 | Static 3D model | Standard or compressed PLY, SOG, SPZ, SPLAT, KSPLAT |
 | PLY frame sequence | A `.gsseq` manifest |
 | FDU 4DGS scene | A `.fdu4d` file |
+| Dynamic 3D Gaussians | The original `params.npz` archive |
 
 PLY sequences read binary frames in blocks of up to 4 MiB. ASCII PLY frames use the whole-file input budget. During playback, the viewer can prefetch one frame into the decoded-frame cache when space is available. With `--sequence-preview`, playback advances after the first visible batch and an explicit seek cancels obsolete frame reads. Oversized binary frames use a deterministic sample that fits the CPU, cache, and optional `--gpu-preview-mib` residency limits.
 
@@ -31,6 +32,20 @@ Use `--gpu-preview-mib 96` to limit FDU model pages to 96 MiB and prioritize pag
 The timing panel reports the interval between frames queued for presentation by Qt separately from render completion and seek latency.
 
 Drag with the left mouse button to orbit and scroll to zoom. With the viewport focused, press **F** to fit the scene or **R** to reset the camera. Use the timeline to play or seek through sequences and 4D scenes.
+
+### Dynamic 3D Gaussians
+
+Open an [official `params.npz` checkpoint](https://github.com/JonathonLuiten/Dynamic3DGaussians#run-visualizer-on-pretrained-models) directly. Orbelio identifies it by its array layout, uses the author's opening camera, and plays it at 20 FPS. Stored arrays are read directly at the requested frame offsets. Deflated arrays are decoded on demand and reuse seek checkpoints within the CPU memory budget.
+
+For interoperability or a custom playback rate, export to PLY with Python and NumPy.
+
+```powershell
+python scripts/convert_dynamic_3dgs.py path/to/params.npz path/to/new-sequence
+```
+
+Open `scene.gsseq` in the output directory. Use `--fps` to set its playback rate. Keep the manifest, PLY frames, and camera sidecar together. For a custom capture, move the camera and save an opening view in Orbelio.
+
+Gaussian selection follows the source row across frames. Edits apply to the current frame. A `trackedGaussians` manifest field declares both the constant source count and stable row order. Use it only for sequences whose exporter preserves that correspondence.
 
 ## Build from source
 
@@ -58,7 +73,7 @@ For camera writes, start the Viewer with `--local-camera-control` and give the s
 
 Use `--local-viewport-control` to also allow changing the Gaussian limits, attribute view, and attribute range. Pass the `renderRevision` reported by `orbelio_get_context` to `orbelio_set_render_settings`. The completed operation reports the resulting settings and frame.
 
-Use `--local-scene-root <directory>` to also enable opening and unloading scenes. The Viewer advertises this directory as the `models` root. Submit relative paths to single-file PLY, FDU4D, SPZ, Splat, or KSplat models. Opening completes on the first rendered model frame. Unloading completes when the renderer reports an empty scene. A pending open can be cancelled by operation ID.
+Use `--local-scene-root <directory>` to also enable opening and unloading scenes. The Viewer advertises this directory as the `models` root. Submit relative paths to single-file PLY, FDU4D, Dynamic 3D Gaussians NPZ, SPZ, Splat, or KSplat models. Opening completes on the first rendered model frame. Unloading completes when the renderer reports an empty scene. A pending open can be cancelled by operation ID.
 
 For a model with a timeline, use the same endpoint with `timelineRevision`. `orbelio_set_playback` acknowledges playing and loop changes when applied. `orbelio_seek` pauses playback and completes when the target frame reaches the requested readiness level. PLY sequences resolve a time to its source frame, while FDU evaluates at the clamped time.
 
