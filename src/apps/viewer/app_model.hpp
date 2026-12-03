@@ -100,7 +100,7 @@ public:
 
     SequencePlayer& sequencePlayer() { return sequencePlayer_; }
 
-    void loadModel(const QString& path);
+    void loadModel(const QString& path, bool allowRelated = true);
 
     std::uint64_t loadGeneration() const { return requestGeneration_; }
 
@@ -130,6 +130,7 @@ private:
     struct LoadRequest {
         std::uint64_t id = 0;
         QString path;
+        bool allowRelated = true;
     };
 
     static constexpr unsigned warmupSceneFrames = 30;
@@ -140,7 +141,7 @@ private:
 
     void dispatchPendingRequest();
     void finishModelRead(const LoadRequest& request, SceneLoadResult result);
-    void applyOpeningCamera(const std::optional<CenterBounds>& bounds);
+    void applyOpeningCamera(const SceneLoadResult& result);
     bool updateOpeningCamera(const std::optional<CameraState>& camera);
     void completeModelLoad(const QString& path, SceneLoadResult result);
     void failModelLoad(QString error);
@@ -187,7 +188,7 @@ private:
     BytePool& cpuPool_;
     SequencePlayer sequencePlayer_;
     std::unique_ptr<GaussianEditor> gaussianEditor_;
-    std::shared_ptr<const PlySequence> pendingSequence_;
+    std::shared_ptr<const FrameSequence> pendingSequence_;
     QVariantMap performance_;
     std::uint32_t viewportWidth_ = 0;
     std::uint32_t viewportHeight_ = 0;

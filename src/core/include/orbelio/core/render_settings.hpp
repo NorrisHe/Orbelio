@@ -8,7 +8,7 @@ namespace orbelio {
 enum class AttributeView : std::uint32_t { Normal, Depth, Opacity, Scale };
 
 enum class RenderOutput : std::uint32_t { Display = 1, FloatColorAlpha = 2, Depth = 4, Normals = 8 };
-enum class RasterMode : std::uint32_t { OrderedQuads, TiledCompute };
+enum class RasterMode : std::uint32_t { OrderedQuads, TiledCompute, Automatic };
 
 constexpr RenderOutput operator|(RenderOutput a, RenderOutput b) {
     return RenderOutput(std::uint32_t(a) | std::uint32_t(b));
@@ -25,14 +25,15 @@ constexpr bool validOutputs(RenderOutput outputs) {
 }
 
 struct RenderSettings {
+    static constexpr std::uint32_t defaultUploadGaussiansPerFrame = 262144;
     std::uint32_t maxGaussians = 0;
-    std::uint32_t uploadGaussiansPerFrame = 262144;
+    std::uint32_t uploadGaussiansPerFrame = defaultUploadGaussiansPerFrame;
     AttributeView attributeView = AttributeView::Normal;
     float attributeMinimum = 0;
     float attributeMaximum = 10;
     RenderOutput outputs = RenderOutput::Display;
     std::array<float, 3> background{0.035f, 0.045f, 0.065f};
-    RasterMode rasterMode = RasterMode::OrderedQuads;
+    RasterMode rasterMode = RasterMode::Automatic;
     std::uint32_t tilePairCapacity = 0;
     std::uint32_t tileBinningWidth = 16;
     bool separateShading = false;

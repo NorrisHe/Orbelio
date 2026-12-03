@@ -19,7 +19,7 @@ double milliseconds(Clock::time_point start) {
 }
 
 void validateSettings(const RenderSettings& settings) {
-    if (std::uint32_t(settings.rasterMode) > std::uint32_t(RasterMode::TiledCompute) ||
+    if (std::uint32_t(settings.rasterMode) > std::uint32_t(RasterMode::Automatic) ||
         (settings.tileBinningWidth != 16 && settings.tileBinningWidth != 32 &&
          settings.tileBinningWidth != 64) ||
         !validOutputs(settings.outputs) || std::ranges::any_of(settings.background, [](float value) {
@@ -80,6 +80,36 @@ struct NativeGaussianRenderer::Impl {
         }
     }
 
+    void planUpload(PreparedFrame& prepared, const FrameState& frame, std::size_t end, bool capturePending) {
+        prepared.uploadEnd = end;
+        prepared.requiredStagingBytes = model.requiredStagingBytes(end);
+        constexpr auto pageSize = NativeSceneUpload::pageGaussians;
+        const auto alignedEnd = ((end + pageSize - 1) / pageSize) * pageSize;
+        prepared.capacity = std::min(alignedEnd, model.targetCount());
+        prepared.capture =
+            capturePending && end == model.targetCount() ? nativeCapturePlan(frame) : NativeCapturePlan{};
+    }
+
+    void prepareUpload(PreparedFrame& prepared,
+                       const FrameState& frame,
+                       FrameReport& report,
+                       bool capturePending) {
+        if (model.canUploadSequenceFrame(frame)) {
+            planUpload(prepared, frame, model.targetCount(), capturePending);
+            try {
+                reserveFrameStorage(frame, prepared, report);
+                return;
+            } catch (const VulkanError& error) {
+                if (!nativeAllocationFailed(error)) {
+                    throw;
+                }
+                model.releaseStaging();
+            }
+        }
+        planUpload(prepared, frame, model.uploadEnd(frame), capturePending);
+        reserveFrameStorage(frame, prepared, report);
+    }
+
     PreparedFrame prepareFrame(const FrameState& frame,
                                const GaussianTemporalView& temporal,
                                FrameReport& report) {
@@ -102,21 +132,10 @@ struct NativeGaussianRenderer::Impl {
             output.invalidateCapture();
         }
         const bool pending = output.capturePending(frame);
-        prepared.uploadEnd = model.uploadEnd(frame);
-        prepared.requiredStagingBytes = model.requiredStagingBytes(prepared.uploadEnd);
-        constexpr auto pageSize = NativeSceneUpload::pageGaussians;
-        const auto alignedEnd = ((prepared.uploadEnd + pageSize - 1) / pageSize) * pageSize;
-        prepared.capacity = std::min(alignedEnd, model.targetCount());
+        prepareUpload(prepared, frame, report, pending);
         const bool complete = prepared.uploadEnd == model.targetCount();
-        if (pending) {
-            const auto capture = nativeCapturePlan(frame);
-            if (complete) {
-                prepared.capture = capture;
-            }
-        }
         prepared.sample = changed || pending || (model.uploadedCount() < model.targetCount() && complete) ||
                           Clock::now() - lastCounterSample >= counterInterval;
-        reserveFrameStorage(frame, prepared, report);
         if (rasterizer.prepare(frame, prepared.capacity, projection.normalStorageBytes())) {
             prepared.sample = true;
         }

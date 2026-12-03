@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <utility>
 
 namespace orbelio {
 namespace {
@@ -42,6 +43,7 @@ public:
             snapshotSerial_ = bridge_->nextSnapshotSerial();
         }
         state_ = state;
+        frameRequested_ = true;
         setRect(rect);
         setSourceRect(0, 0, state.width, state.height);
     }
@@ -59,7 +61,7 @@ private:
     }
 
     void prepare() {
-        if (deviceLost_ ||
+        if (!std::exchange(frameRequested_, false) || deviceLost_ ||
             (failed_ && failedVersion_ == state_.sceneVersion && failedSettings_ == state_.renderSettings)) {
             return;
         }
@@ -192,6 +194,8 @@ private:
     std::optional<std::chrono::steady_clock::time_point> previousPresentation_;
     std::optional<double> presentationInterval_;
     bool presentationQueued_ = false;
+    // Qt may redraw the timeline and side panels without changing the viewport texture.
+    bool frameRequested_ = false;
     bool rendered_ = false;
     bool deviceLost_ = false;
     bool failed_ = false;

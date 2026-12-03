@@ -24,6 +24,9 @@ public:
         if (source.antialiased) {
             header += "comment antialiased 1\n";
         }
+        if (source.usesPrecomputedRgb) {
+            header += "comment orbelio precomputed_rgb\n";
+        }
         if (time) {
             header += "comment Orbelio FDU snapshot seconds " + QByteArray::number(*time, 'g', 17) + '\n';
         }

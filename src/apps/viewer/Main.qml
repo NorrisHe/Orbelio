@@ -117,7 +117,7 @@ Rectangle {
         id: modelFileDialog
         objectName: "modelFileDialog"
         title: "打开 Gaussian 模型"
-        nameFilters: ["Gaussian models (*.ply *.sog *.spz *.splat *.ksplat *.json *.gsseq *.fdu4d)", "FDU 4DGS (*.fdu4d)", "PLY Sequence (*.gsseq *.json)", "PLY (*.ply)", "SOG (*.sog *.json)", "SPZ (*.spz)", "SPLAT / KSPLAT (*.splat *.ksplat)", "All files (*)"]
+        nameFilters: ["Gaussian models (*.ply *.sog *.spz *.splat *.ksplat *.json *.gsseq *.fdu4d *.npz)", "FDU 4DGS (*.fdu4d)", "Dynamic 3D Gaussians (*.npz)", "PLY Sequence (*.gsseq *.json)", "PLY (*.ply)", "SOG (*.sog *.json)", "SPZ (*.spz)", "SPLAT / KSPLAT (*.splat *.ksplat)", "All files (*)"]
         onVisibleChanged: if (visible) root.clearMovement()
         onAccepted: appModel.openFiles([selectedFile])
     }
