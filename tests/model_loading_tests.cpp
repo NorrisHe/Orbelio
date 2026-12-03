@@ -2,6 +2,7 @@
 #include <asset_reader.hpp>
 #include <gaussian_export.hpp>
 #include "fdu_fixture.hpp"
+#include "dynamic_npz_fixture.hpp"
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QDateTime>
@@ -737,23 +738,85 @@ void admissionAndBudgetsFailWithoutPoisoningTheSession() {
     fixture.loadReady(bikerPath);
 }
 
-void checkpointRequiresConversionBeforeReading() {
+void unsupportedCheckpointKeepsLastScene() {
     Fixture fixture;
+    QTemporaryDir directory;
+    const auto checkpoint = directory.filePath("unsupported.PTH");
+    QFile source(checkpoint);
+    require(source.open(QIODevice::WriteOnly) && source.write("legacy checkpoint") > 0,
+            "Cannot create checkpoint fixture");
+    source.close();
     fixture.loadReady(guitarPath);
     fixture.model->loadModel(bikerPath);
-    fixture.model->loadModel("sear_steak.PTH");
+    fixture.model->loadModel(checkpoint);
+    fixture.completeRead();
+    fixture.completeRead();
     require(fixture.model->loadState() == "Error" && fixture.model->ioStatus().contains("convert_fdu4d.py") &&
                 fixture.model->ioStatus().contains(".fdu4d"),
             "Viewer did not explain how to open the checkpoint");
-    fixture.completeRead();
-    require(fixture.worker.tasks.empty() && fixture.reader.paths == QStringList{guitarPath} &&
+    require(fixture.worker.tasks.empty() && fixture.reader.paths == QStringList{guitarPath, checkpoint} &&
                 fixture.model->loadState() == "Error" && fixture.model->modelPath() == guitarPath,
-            "Checkpoint was read or an obsolete result replaced the displayed scene");
-    fixture.model->loadModel("params.NPZ");
-    require(fixture.model->ioStatus().contains("convert_dynamic_3dgs.py") &&
-                fixture.model->ioStatus().contains("scene.gsseq") && fixture.worker.tasks.empty(),
-            "Viewer did not explain how to prepare a Dynamic 3D Gaussians checkpoint");
+            "An obsolete read or unsupported checkpoint replaced the displayed scene");
     fixture.loadReady(bikerPath);
+}
+
+void nativeDynamicArchiveIsIdentifiedAndSeekable() {
+    QTemporaryDir directory;
+    for (const bool compressed : {false, true}) {
+        const auto path = directory.filePath(compressed ? "动态模型.NPZ" : "model.bin");
+        dynamicFixture::write(path, compressed, false);
+        Fixture fixture;
+        fixture.reader.streams = true;
+        fixture.loadReady(path);
+        auto& player = fixture.model->sequencePlayer();
+        require(player.frameCount() == 3 && fixture.viewport.content().sequenceIsTracked &&
+                    fixture.model->inspector()["hasStableIds"].toBool() &&
+                    fixture.model->inspector()["format"] == "Dynamic 3D Gaussians" &&
+                    fixture.viewport.camera().yawDegrees == 180,
+                "Native archive was not identified as tracked or lost its opening camera");
+        require(fixture.viewport.content().scene->rotations.front() == 1.f,
+                "Native rotations were not normalized");
+        while (!fixture.worker.tasks.empty()) {
+            fixture.completeRead();
+        }
+        player.seek(.1);
+        fixture.completeRead();
+        fixture.completeFrame();
+        require(player.frameIndex() == 2 && fixture.viewport.content().scene->positions[0] == -3.f &&
+                    fixture.viewport.content().scene->sh0[0] < -2,
+                "Native seek did not read the correct positions and signed RGB");
+        player.seek(0);
+        fixture.completeFrame();
+        require(player.frameIndex() == 0 && fixture.viewport.content().scene->positions[0] == -1.f,
+                "Native sequence could not seek in reverse");
+        const auto bad = directory.filePath("invalid.npz");
+        dynamicFixture::write(bad, compressed, true);
+        fixture.model->loadModel(bad);
+        fixture.completeRead();
+        require(fixture.model->loadState() == "Error" &&
+                    fixture.model->ioStatus().contains("shapes disagree") &&
+                    fixture.model->modelPath() == path,
+                "Malformed archive replaced the last good scene");
+    }
+}
+
+void standaloneOpenRejectsExternalFrameReferences() {
+    QTemporaryDir directory;
+    const auto mislabeled = directory.filePath("sequence.ply");
+    QFile file(mislabeled);
+    require(file.open(QIODevice::WriteOnly) &&
+                file.write(R"({"schema":"orbelio.ply-sequence","version":1,"endTimeSeconds":1,
+                               "frames":[{"path":"outside.ply","timestampSeconds":0}]})") > 0,
+            "Cannot create renamed manifest fixture");
+    file.close();
+    Fixture fixture;
+    fixture.loadReady(guitarPath);
+    fixture.model->loadModel(mislabeled, false);
+    fixture.completeRead();
+    require(fixture.model->loadState() == "Error" && fixture.model->modelPath() == guitarPath &&
+                fixture.model->ioStatus().contains("external sequence frames") &&
+                fixture.reader.paths == QStringList{guitarPath, mislabeled},
+            "Standalone open followed paths from a renamed sequence manifest");
 }
 
 void failedUploadRestoresThePreviousSceneAndCamera() {
@@ -858,7 +921,9 @@ int main(int argc, char** argv) {
         unloadInvalidatesReadAndQueuedResult();
         invalidDropSupersedesLoadingAndUnicodePathsWork();
         admissionAndBudgetsFailWithoutPoisoningTheSession();
-        checkpointRequiresConversionBeforeReading();
+        unsupportedCheckpointKeepsLastScene();
+        nativeDynamicArchiveIsIdentifiedAndSeekable();
+        standaloneOpenRejectsExternalFrameReferences();
         failedUploadRestoresThePreviousSceneAndCamera();
         closingDropsLateCompletions();
         inspectorTracksCommittedAssetsAndRangeSettings();

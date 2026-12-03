@@ -182,6 +182,13 @@ public:
 
     FrameState frame(double time, std::uint32_t width, std::uint32_t height) const {
         const auto layer = edits(editScope());
+        auto settings = renderSettings_;
+        if (settings.rasterMode == RasterMode::Automatic) {
+            settings.rasterMode = sequenceIsTracked_ ? RasterMode::TiledCompute : RasterMode::OrderedQuads;
+            if (sequenceIsTracked_) {
+                settings.tileBinningWidth = 64;
+            }
+        }
         return {.scene = scene_,
                 .fdu4d = fdu4d_,
                 .sceneVersion = sceneVersion_,
@@ -190,10 +197,11 @@ public:
                 .timestampSeconds = sequenceTime_.value_or(time),
                 .width = std::max(1u, width),
                 .height = std::max(1u, height),
-                .renderSettings = renderSettings_,
+                .renderSettings = settings,
                 .transforms = previewTransforms_ && previewVersion_ == sceneVersion_ ? previewTransforms_
                                                                                      : layer.transforms,
-                .crop = layer.crop};
+                .crop = layer.crop,
+                .sequenceIsTracked = sequenceIsTracked_};
     }
 
 private:

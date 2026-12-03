@@ -16,6 +16,10 @@ inline constexpr std::size_t headerByteLimit = 64 * 1024;
 inline constexpr std::size_t baseFloatCount = 14;
 inline constexpr std::size_t framingFloatCount = 3;
 std::string extensionOf(std::string_view filename);
+enum class ModelFormat { Unknown, Ply, Fdu4d, Spz, Sog, Splat, Ksplat, Json, Sequence, Zip, Pytorch };
+ModelFormat modelFormat(std::span<const std::byte> prefix, std::string_view filename);
+inline constexpr auto pytorchCheckpointMessage = "PyTorch .pth checkpoints require conversion. For FDU 4DGS, "
+                                                 "use convert_fdu4d.py and open the .fdu4d file.";
 
 inline void require(bool valid, const char* message) {
     if (!valid) {
@@ -86,6 +90,7 @@ struct DecodeContext {
     std::size_t outputBytes = 0;
     std::size_t temporaryBytes = 0;
     bool plyPreview = false;
+    bool staticFrame = false;
     void checkWorking(std::size_t additional) const;
     std::size_t sceneBytes(std::size_t count, unsigned degree) const;
     StaticScene createScene(std::size_t count, unsigned degree, std::string format);

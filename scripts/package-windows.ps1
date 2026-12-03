@@ -126,7 +126,7 @@ try {
         builtAtUtc = [DateTime]::UtcNow.ToString('o')
         configuration = 'Release'
         architecture = 'x64'
-        formats = @('PLY', 'Compressed PLY', 'SPLAT', 'KSPLAT', 'SPZ', 'SOG', 'PLY Sequence (.gsseq)', 'FDU4D intermediate (.fdu4d)')
+        formats = @('PLY', 'Compressed PLY', 'SPLAT', 'KSPLAT', 'SPZ', 'SOG', 'PLY Sequence (.gsseq)', 'FDU4D intermediate (.fdu4d)', 'Dynamic 3D Gaussians (.npz)')
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Destination 'version.json') -Encoding utf8
     @'
 Orbelio Windows x64
@@ -135,7 +135,8 @@ Run orbelio_viewer.exe. A Vulkan 1.3 capable GPU and its vendor driver are requi
 Open a model from the top-left menu, or use --model <path>. The guitar sample is embedded.
 Use the model menu for Inspector, and the pulse button for performance and resource controls.
 PLY Sequence manifests (.gsseq) provide playback, timestamps, single step and Seek.
-For Dynamic 3D Gaussians, run python convert_dynamic_3dgs.py params.npz new-sequence using Python with NumPy.
+Open the original Dynamic 3D Gaussians params.npz directly for playback.
+To export it as PLY, run python convert_dynamic_3dgs.py params.npz new-sequence using Python with NumPy.
 Then open new-sequence/scene.gsseq in the Viewer.
 Use --help for CPU/GPU/cache budgets. FDU checkpoints require conversion to .fdu4d before opening.
 version.json identifies this build. licenses/ contains the bundled third-party notices.

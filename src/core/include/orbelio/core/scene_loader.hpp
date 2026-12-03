@@ -3,8 +3,9 @@
 #include "asset_reader.hpp"
 #include "executor.hpp"
 #include "static_scene.hpp"
-#include "ply_sequence.hpp"
+#include "frame_sequence.hpp"
 #include "fdu4d_scene.hpp"
+#include "camera.hpp"
 #include <functional>
 #include <memory>
 #include <string>
@@ -26,9 +27,10 @@ struct SceneLoadResult {
     std::string error;
     double ioMilliseconds = 0;
     SceneLoadTimings timings;
-    std::shared_ptr<const PlySequence> sequence;
+    std::shared_ptr<const FrameSequence> sequence;
     std::shared_ptr<const Fdu4dScene> fdu4d;
     std::optional<CenterBounds> openingBounds;
+    std::optional<CameraState> openingCamera;
 };
 
 class SceneLoader {
@@ -61,8 +63,11 @@ public:
 
     void setGpuPreviewBytes(std::size_t bytes) { limits_.gpuPreviewBytes = bytes; }
 
-    bool load(std::string asset, Completion completion, std::stop_token stop = {});
-    bool loadPlyFrame(std::string asset, Completion completion, std::stop_token stop = {});
+    bool load(std::string asset, Completion completion, std::stop_token stop = {}, bool allowRelated = true);
+    bool loadFrame(std::shared_ptr<const FrameSequence> sequence,
+                   std::size_t index,
+                   Completion completion,
+                   std::stop_token stop = {});
     bool loadFduPages(std::shared_ptr<const FduPageSource> source,
                       std::vector<std::size_t> pages,
                       Completion completion,

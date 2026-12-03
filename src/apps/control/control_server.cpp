@@ -93,7 +93,7 @@ QString allowedModelPath(const QString& root, const QString& requested) {
     }
     const QFileInfo source(QDir(root).filePath(relative));
     const auto path = source.canonicalFilePath();
-    const QStringList formats{"ply", "fdu4d", "spz", "splat", "ksplat"};
+    const QStringList formats{"ply", "fdu4d", "spz", "splat", "ksplat", "npz"};
     return underRoot(root, path) && source.isFile() &&
                    formats.contains(QFileInfo(path).suffix(), Qt::CaseInsensitive) &&
                    modelSidecarsStayInRoot(root, path)
@@ -711,7 +711,7 @@ QJsonObject ControlServer::changeScene(const QString& method, const QJsonObject&
     }
     const auto generation = model_.loadGeneration();
     if (open) {
-        model_.loadModel(path);
+        model_.loadModel(path, false);
     } else {
         model_.unloadModel();
     }

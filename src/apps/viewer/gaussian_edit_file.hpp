@@ -10,8 +10,10 @@ struct GaussianEditFile {
     QString error;
 };
 
-GaussianEditFile loadGaussianEdits(const QString& path, const PlySequence* sequence, std::size_t sourceCount);
+GaussianEditFile loadGaussianEdits(const QString& path,
+                                   const FrameSequence* sequence,
+                                   std::size_t sourceCount);
 QString saveGaussianEdits(const QString& path,
-                          const PlySequence* sequence,
+                          const FrameSequence* sequence,
                           const GaussianEditDocument* document);
 }

@@ -54,7 +54,7 @@ bool AppModel::saveGaussianEditDocument() {
         return false;
     }
     const auto current = viewport_.content().edits;
-    const auto error = saveGaussianEdits(modelPath_, sequencePlayer_.plySequence(), current.get());
+    const auto error = saveGaussianEdits(modelPath_, sequencePlayer_.frameSequence(), current.get());
     if (error.isEmpty()) {
         savedGaussianEdits_ = current;
         gaussianEditStatus_ = QStringLiteral("编辑已保存");
@@ -72,7 +72,7 @@ bool AppModel::exportGaussianPly(const QUrl& destination) {
         return false;
     }
     QStringList sources{modelPath_};
-    if (const auto* sequence = sequencePlayer_.plySequence()) {
+    if (const auto* sequence = sequencePlayer_.frameSequence(); sequence && !sequence->source) {
         sources.reserve(qsizetype(sequence->frames.size()) + 1);
         for (const auto& entry : sequence->frames) {
             sources.append(QString::fromStdString(entry.asset));
@@ -104,7 +104,7 @@ QVariantMap AppModel::inspector() const {
         {"gaussians", qulonglong(content.fdu4d ? content.fdu4d->sourceCount() : spatial->sourceCount())},
         {"shDegree", spatial->shDegree},
         {"representation", content.fdu4d ? "FDU 4DGS" : "Static 3DGS"},
-        {"hasStableIds", bool(content.fdu4d)}};
+        {"hasStableIds", bool(content.fdu4d) || content.sequenceIsTracked}};
     std::optional<CenterBounds> centerBounds;
     if (GaussianEditor::needsBoundsMeasurement(content)) {
         const auto* measurement = gaussianEditor_ ? gaussianEditor_->measuredBounds(content) : nullptr;
@@ -130,7 +130,10 @@ QVariantMap AppModel::inspector() const {
         result["boundsPartial"] = spatial->count() < sourceCount;
     }
     if (!previousScene_ && sequencePlayer_.active()) {
-        result["representation"] = content.fdu4d ? "FDU 4DGS" : "PLY Sequence";
+        result["representation"] = content.fdu4d ? "FDU 4DGS"
+                                   : sequencePlayer_.frameSequence()->source
+                                       ? QString::fromStdString(spatial->format)
+                                       : "PLY Sequence";
         result["framePath"] = sequencePlayer_.frameAsset();
         result["frameIndex"] = sequencePlayer_.frameIndex();
         result["frameTime"] = sequencePlayer_.frameTime();
@@ -336,7 +339,7 @@ void AppModel::completeModelLoad(const QString& path, SceneLoadResult result) {
         viewport_.setEditDocument(edits.document);
         savedGaussianEdits_ = std::move(edits.document);
         gaussianEditStatus_ = std::move(edits.error);
-        applyOpeningCamera(result.openingBounds);
+        applyOpeningCamera(result);
         uploadPendingVersion_ = viewport_.sceneVersion();
         ioStatus_ = "Preparing " + modelName() + " for display...";
         Q_EMIT sceneLoaded(result.ioMilliseconds);
@@ -348,7 +351,7 @@ void AppModel::completeModelLoad(const QString& path, SceneLoadResult result) {
     Q_EMIT changed();
 }
 
-void AppModel::applyOpeningCamera(const std::optional<CenterBounds>& bounds) {
+void AppModel::applyOpeningCamera(const SceneLoadResult& result) {
     const auto saved = savedOpeningCamera(modelPath_);
     hasSavedOpeningCamera_ = saved.has_value();
     if (saved) {
@@ -359,7 +362,11 @@ void AppModel::applyOpeningCamera(const std::optional<CenterBounds>& bounds) {
         viewport_.setCamera(*authored);
         return;
     }
-    if (bounds) {
+    if (result.openingCamera) {
+        viewport_.setCamera(*result.openingCamera);
+        return;
+    }
+    if (const auto& bounds = result.openingBounds) {
         std::array<float, 3> center{};
         std::array<double, 3> span{};
         for (std::size_t axis = 0; axis < center.size(); ++axis) {
@@ -386,7 +393,7 @@ bool AppModel::saveOpeningCamera() { return updateOpeningCamera(viewport_.camera
 
 bool AppModel::clearOpeningCamera() { return updateOpeningCamera(std::nullopt); }
 
-void AppModel::loadModel(const QString& path) {
+void AppModel::loadModel(const QString& path, bool allowRelated) {
     if (deviceLost_) {
         return;
     }
@@ -394,20 +401,7 @@ void AppModel::loadModel(const QString& path) {
     if (modelRead_) {
         modelRead_->request_stop();
     }
-    const auto suffix = QFileInfo(path).suffix().toLower();
-    if (suffix == "pth") {
-        ++requestGeneration_;
-        failModelLoad("PyTorch .pth checkpoints require conversion before viewing. "
-                      "For FDU 4DGS, use scripts/convert_fdu4d.py, then open the .fdu4d file.");
-        return;
-    }
-    if (suffix == "npz") {
-        ++requestGeneration_;
-        failModelLoad("Dynamic 3D Gaussians .npz checkpoints require conversion before viewing. "
-                      "Use scripts/convert_dynamic_3dgs.py, then open scene.gsseq.");
-        return;
-    }
-    pendingRequest_ = LoadRequest{++requestGeneration_, path};
+    pendingRequest_ = LoadRequest{++requestGeneration_, path, allowRelated};
     uploadPendingVersion_.reset();
     loadState_ = LoadState::Loading;
     ioStatus_ = modelRead_ ? "Waiting to load " + QFileInfo(path).fileName() + "..."
@@ -431,7 +425,8 @@ void AppModel::dispatchPendingRequest() {
                 receiver->finishModelRead(request, std::move(result));
             }
         },
-        modelRead_->get_token());
+        modelRead_->get_token(),
+        request.allowRelated);
     if (!accepted) {
         modelRead_.reset();
         failModelLoad("IO queue is busy or stopped; try opening the file again");
