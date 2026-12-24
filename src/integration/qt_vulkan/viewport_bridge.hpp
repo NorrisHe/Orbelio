@@ -5,16 +5,37 @@
 #include <renderer_stats.hpp>
 #include <QObject>
 #include <QString>
+#include <memory>
+#include <mutex>
 
 namespace orbelio {
 class ViewportBridge final : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool freeCamera READ freeCamera WRITE setFreeCamera NOTIFY cameraModeChanged)
 public:
+    class Publisher {
+    public:
+        explicit Publisher(ViewportBridge* target) : target_(target) {}
+
+        void detach() {
+            std::scoped_lock lock(mutex_);
+            target_ = nullptr;
+        }
+
+        void publish(FrameReport report, std::string error = {});
+
+    private:
+        std::mutex mutex_;
+        ViewportBridge* target_ = nullptr;
+    };
+
     ViewportBridge(ViewportState& state, std::shared_ptr<const IVulkanRendererFactory> rendererFactory);
+    ~ViewportBridge() override;
     FrameState frame(double time, std::uint32_t width, std::uint32_t height) const;
 
     std::shared_ptr<const IVulkanRendererFactory> rendererFactory() const { return rendererFactory_; }
+
+    std::shared_ptr<Publisher> publisher() const { return publisher_; }
 
     void publish(FrameReport report, std::string error = {});
     void requestFrame();
@@ -65,5 +86,6 @@ Q_SIGNALS:
 private:
     ViewportState& state_;
     std::shared_ptr<const IVulkanRendererFactory> rendererFactory_;
+    std::shared_ptr<Publisher> publisher_;
 };
 }

@@ -116,10 +116,12 @@ private:
     template <class Mutate>
     std::shared_ptr<const GaussianTransforms> revise(const std::shared_ptr<const GaussianTransforms>& before,
                                                      std::span<const std::size_t> indices,
-                                                     Mutate mutate);
+                                                     Mutate mutate,
+                                                     bool* unchanged = nullptr);
     std::shared_ptr<const GaussianTransforms> transformed(
         const std::shared_ptr<const GaussianTransforms>& before,
-        const GaussianTransform& delta);
+        const GaussianTransform& delta,
+        bool* unchanged = nullptr);
     bool commitTransform(std::shared_ptr<const GaussianTransforms> before,
                          std::shared_ptr<const GaussianTransforms> after);
     bool commitEdit(std::optional<double> scope,
@@ -174,6 +176,7 @@ private:
     std::uint32_t height_ = 0;
     QTimer boundsTimer_;
     std::optional<std::stop_source> boundsWork_;
+    std::optional<Content> boundsInFlight_;
     std::optional<Content> desiredBounds_;
     std::optional<BoundsMeasurement> sceneBounds_;
     std::optional<std::stop_source> exportOperation_;

@@ -39,7 +39,12 @@ struct GaussianEditLayer {
 
     std::size_t size() const { return (transforms ? transforms->size() : 0) + (crop ? crop->size() : 0); }
 
-    bool operator==(const GaussianEditLayer&) const = default;
+    bool operator==(const GaussianEditLayer& other) const {
+        const bool sameTransforms = transforms == other.transforms ||
+                                    (transforms && other.transforms && *transforms == *other.transforms);
+        const bool sameCrop = crop == other.crop || (crop && other.crop && *crop == *other.crop);
+        return sameTransforms && sameCrop;
+    }
 };
 
 using GaussianEditDocument = std::map<std::optional<double>, GaussianEditLayer>;

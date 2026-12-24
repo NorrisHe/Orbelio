@@ -184,6 +184,10 @@ void CameraTools::exportCamera(const QUrl& destination) {
     if (!beginWrite(destination)) {
         return;
     }
+    if (!width_ || !height_) {
+        finishWrite("Camera export requires a ready viewport");
+        return;
+    }
     const auto document = cameraDocument(viewport_.camera(), width_, height_);
     const auto path = destination.toLocalFile();
     submitWrite([path, document] { return writeDocument(path, document); }, std::size_t(document.size()));

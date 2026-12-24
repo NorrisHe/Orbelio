@@ -13,7 +13,8 @@ namespace {
 class ViewportNode final : public QObject, public QSGSimpleTextureNode {
 public:
     ViewportNode(QQuickWindow* window, ViewportBridge& bridge)
-        : window_(window), bridge_(&bridge), rendererFactory_(bridge.rendererFactory()) {
+        : window_(window), bridgeIdentity_(&bridge), publisher_(bridge.publisher()),
+          rendererFactory_(bridge.rendererFactory()) {
         setOwnsTexture(false);
         connect(window, &QQuickWindow::beforeRendering, this, [this] { prepare(); }, Qt::DirectConnection);
         connect(
@@ -42,14 +43,14 @@ public:
 
     bool isSubtreeBlocked() const override { return failed_ || !texture_; }
 
-    bool usesBridge(const ViewportBridge* bridge) const { return bridge_ == bridge; }
+    bool usesBridge(const ViewportBridge* bridge) const { return bridgeIdentity_ == bridge; }
 
 private:
     void publish(FrameReport report, std::string error = {}) {
-        if (!bridge_) {
+        if (!publisher_) {
             return;
         }
-        bridge_->publish(std::move(report), std::move(error));
+        publisher_->publish(std::move(report), std::move(error));
     }
 
     void prepare() {
@@ -168,7 +169,8 @@ private:
     }
 
     QQuickWindow* window_;
-    QPointer<ViewportBridge> bridge_;
+    const ViewportBridge* bridgeIdentity_ = nullptr;
+    std::shared_ptr<ViewportBridge::Publisher> publisher_;
     std::shared_ptr<const IVulkanRendererFactory> rendererFactory_;
     FrameState state_{};
     std::unique_ptr<IVulkanRenderer> renderer_;

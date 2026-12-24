@@ -101,6 +101,7 @@ Rectangle {
 
     FrameAnimation {
         running: (root.playing && !appModel.timeline.active) || root.autoOrbit || root.moving
+        onRunningChanged: if (running) root.lastTick = Date.now()
         onTriggered: {
             const now = Date.now()
             const seconds = (now - root.lastTick) / 1000
@@ -175,7 +176,21 @@ Rectangle {
     }
     Connections {
         target: root.gaussianSelection
-        function onExportChanged() { root.showOutputStatus(root.gaussianSelection.exportStatus) }
+        function onExportChanged() {
+            root.outputStatus = root.gaussianSelection.exportStatus
+            if (root.gaussianSelection.exporting) {
+                outputTimer.stop()
+            } else {
+                outputTimer.restart()
+            }
+        }
+    }
+    Connections {
+        target: appModel
+        function onHasSceneChanged() {
+            if (!appModel.hasScene)
+                root.selectionMode = false
+        }
     }
     Timer { id: outputTimer; interval: 8000; onTriggered: root.outputStatus = "" }
 

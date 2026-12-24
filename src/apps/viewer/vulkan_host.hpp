@@ -57,10 +57,10 @@ private:
                              const Admission& admission,
                              QQuickWindow& window);
 
+    std::atomic_uint validationErrors_{0};
     QVulkanInstance instance_;
     DeviceContext context_;
     QString deviceName_;
     bool validation_ = false;
-    std::atomic_uint validationErrors_{0};
 };
 } // namespace orbelio
