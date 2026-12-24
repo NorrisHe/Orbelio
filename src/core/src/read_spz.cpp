@@ -1,4 +1,5 @@
 #include "model_decode_internal.hpp"
+#include <optional>
 #include <zlib.h>
 #include <zstd.h>
 
@@ -48,7 +49,7 @@ struct Header {
     std::size_t payloadBytes() const {
         std::size_t total = 0;
         for (const auto size : sizes) {
-            total += size;
+            total = checkedSum(total, size);
         }
         return total;
     }
@@ -63,8 +64,9 @@ Header readHeader(const Bytes& bytes, const ModelLimits& limits) {
     header.degree = bytes.u8(field::degree);
     header.fractionalBits = bytes.u8(field::fraction);
     header.antialiased = (bytes.u8(field::flags) & 1) != 0;
+    constexpr unsigned maximumFractionalBits = 31;
     require(header.version >= 2 && header.version <= 4 && header.degree <= 3 && header.count &&
-                header.count <= limits.maxGaussians,
+                header.count <= limits.maxGaussians && header.fractionalBits <= maximumFractionalBits,
             "Unsupported SPZ version/SH degree or invalid count/fixed-point precision");
     const auto count = header.count;
     header.sizes = {checkedProduct(count, 9),
@@ -184,17 +186,22 @@ StaticScene decodePayload(std::span<const std::byte> data, const Header& header,
 }
 
 StaticScene readGzip(std::span<const std::byte> data, DecodeContext& context) {
-    WorkingReservation codecMemory(context, codecWorkspaceBytes);
-    Inflater inflater(data);
-    std::array<std::byte, headerBytes> prefix{};
-    inflater.read(prefix);
-    const auto header = readHeader(Bytes(prefix), context.limits);
-    require(header.version < 4, "SPZ v4 must use its plaintext header/Zstd container");
-    context.checkWorking(context.sceneBytes(header.count, header.degree) + header.payloadBytes());
-    WorkingBytes payload(context, header.payloadBytes());
-    inflater.read(payload.data);
-    inflater.finish();
-    return decodePayload(payload.data, header, context);
+    Header header{};
+    std::optional<WorkingBytes> payload;
+    {
+        WorkingReservation codecMemory(context, codecWorkspaceBytes);
+        Inflater inflater(data);
+        std::array<std::byte, headerBytes> prefix{};
+        inflater.read(prefix);
+        header = readHeader(Bytes(prefix), context.limits);
+        require(header.version < 4, "SPZ v4 must use its plaintext header/Zstd container");
+        context.checkWorking(
+            checkedSum(context.sceneBytes(header.count, header.degree), header.payloadBytes()));
+        payload.emplace(context, header.payloadBytes());
+        inflater.read(payload->data);
+        inflater.finish();
+    }
+    return decodePayload(payload->data, header, context);
 }
 
 StaticScene readV4(std::span<const std::byte> data, const Header& header, DecodeContext& context) {
@@ -205,22 +212,24 @@ StaticScene readV4(std::span<const std::byte> data, const Header& header, Decode
     require(bytes.u8(field::streams) == streams && toc >= v4HeaderBytes, "Invalid SPZ v4 stream table");
     bytes.slice(toc, streams * tocEntryBytes);
     auto at = toc + streams * tocEntryBytes;
-    context.checkWorking(context.sceneBytes(header.count, header.degree) + header.payloadBytes());
+    context.checkWorking(checkedSum(context.sceneBytes(header.count, header.degree), header.payloadBytes()));
     WorkingBytes payload(context, header.payloadBytes());
-    WorkingReservation codecMemory(context, codecWorkspaceBytes);
-    std::size_t outputAt = 0;
-    for (std::size_t i = 0; i < streams; ++i) {
-        const auto compressed = bytes.u64(toc + i * tocEntryBytes);
-        require(bytes.u64(toc + i * tocEntryBytes + tocPlainSizeOffset) == header.sizes[i],
-                "SPZ v4 attribute size mismatch");
-        const auto source = bytes.slice(at, compressed);
-        require(ZSTD_findFrameCompressedSize(source.data(), source.size()) == source.size(),
-                "Invalid SPZ Zstd frame boundary");
-        const auto size =
-            ZSTD_decompress(payload.data.data() + outputAt, header.sizes[i], source.data(), source.size());
-        require(!ZSTD_isError(size) && size == header.sizes[i], "Corrupt SPZ Zstd attribute");
-        outputAt += size;
-        at += compressed;
+    {
+        WorkingReservation codecMemory(context, codecWorkspaceBytes);
+        std::size_t outputAt = 0;
+        for (std::size_t i = 0; i < streams; ++i) {
+            const auto compressed = bytes.u64(toc + i * tocEntryBytes);
+            require(bytes.u64(toc + i * tocEntryBytes + tocPlainSizeOffset) == header.sizes[i],
+                    "SPZ v4 attribute size mismatch");
+            const auto source = bytes.slice(at, compressed);
+            require(ZSTD_findFrameCompressedSize(source.data(), source.size()) == source.size(),
+                    "Invalid SPZ Zstd frame boundary");
+            const auto size = ZSTD_decompress(
+                payload.data.data() + outputAt, header.sizes[i], source.data(), source.size());
+            require(!ZSTD_isError(size) && size == header.sizes[i], "Corrupt SPZ Zstd attribute");
+            outputAt += size;
+            at += compressed;
+        }
     }
     require(at == data.size(), "Trailing SPZ v4 payload");
     return decodePayload(payload.data, header, context);

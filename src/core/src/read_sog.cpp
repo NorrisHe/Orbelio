@@ -47,7 +47,9 @@ Json::Value readMeta(SogAssets& assets) {
             "Invalid SOG JSON metadata");
     const auto version = meta.get("version", 1);
     require(version.isUInt() && (version.asUInt() == 1 || version.asUInt() == 2), "Unsupported SOG version");
-    require(meta.get("model", "default").asString() != "2dgs", "2D Gaussian scenes are not supported");
+    const auto model = meta.get("model", "default");
+    require(model.isString(), "Invalid SOG model attribute");
+    require(model.asString() != "2dgs", "2D Gaussian scenes are not supported");
     for (const auto* attribute : {"means", "scales", "quats", "sh0"}) {
         require(meta[attribute].isObject(), "Missing SOG attribute");
     }
@@ -218,17 +220,28 @@ StaticScene readSog(std::span<const std::byte> data, DecodeContext& context) {
     SogAssets assets(data, context);
     const auto meta = readMeta(assets);
     const auto v2 = meta.get("version", 1).asUInt() == 2;
-    const auto count = integer(v2 ? meta["count"] : meta["means"]["shape"][0]);
+    std::size_t count = 0;
+    if (v2) {
+        count = integer(meta["count"]);
+    } else {
+        const auto& shape = meta["means"]["shape"];
+        require(shape.isArray() && !shape.empty(), "Invalid SOG means shape");
+        count = integer(shape[0]);
+    }
     std::optional<Texture> centroids;
     unsigned degree = 0;
-    if (!meta["shN"].isNull() && (!v2 || integer(meta["shN"]["bands"]) > 0)) {
-        centroids.emplace(readTexture(assets, context, meta["shN"], 0, 1));
-        if (v2) {
-            degree = static_cast<unsigned>(integer(meta["shN"]["bands"]));
-        } else {
-            degree = shDegreeForRest(centroids->width / paletteColumns * 3);
+    const auto& shN = meta["shN"];
+    if (!shN.isNull()) {
+        require(shN.isObject(), "Invalid SOG shN attribute");
+        if (!v2 || integer(shN["bands"]) > 0) {
+            centroids.emplace(readTexture(assets, context, shN, 0, 1));
+            if (v2) {
+                degree = static_cast<unsigned>(integer(shN["bands"]));
+            } else {
+                degree = shDegreeForRest(centroids->width / paletteColumns * 3);
+            }
+            require(degree && degree <= 3, "Invalid SOG SH degree");
         }
-        require(degree && degree <= 3, "Invalid SOG SH degree");
     }
     auto scene = context.createScene(count, degree, v2 ? "SOG v2" : "SOG v1");
     scene.antialiased = meta.get("model", "default").asString() == "antialiased";

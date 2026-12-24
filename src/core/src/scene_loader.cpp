@@ -221,7 +221,7 @@ void readModel(IAssetReader& reader,
         bytes = readAsset(reader, pool, frameAsset, context.limits, result.timings, now);
         checkCancelled(stop);
     }
-    auto resolver = [&](std::string_view name) {
+    context.resolver = [&](std::string_view name) {
         if (!allowRelated) {
             throw std::runtime_error("Opening external model assets requires a local Viewer file open");
         }
@@ -229,7 +229,7 @@ void readModel(IAssetReader& reader,
     };
     // Associated SOG reads are part of decoding until that decoder exposes separate phases.
     StageTimer timer(result.timings.decodeMs, now);
-    assignScene(result, decodeScene(bytes.bytes(), frameAsset, context.limits, context.resident, resolver));
+    assignScene(result, detail::decodeSceneWithContext(bytes.bytes(), frameAsset, context));
 }
 
 void readFduPages(IAssetReader& reader,
