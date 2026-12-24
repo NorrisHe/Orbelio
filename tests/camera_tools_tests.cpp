@@ -195,6 +195,25 @@ void destroyedReceiverDropsCompletion() {
     require(QFileInfo::exists(fixture.path("after-close.json").toLocalFile()),
             "Owned output data was destroyed with GUI receiver");
 }
+
+void exportCameraRequiresReadyViewport() {
+    orbelio::ViewportState state;
+    auto scene = std::make_shared<orbelio::StaticScene>();
+    scene->positions = {0, 0, 0};
+    scene->opacityLogits = {0};
+    state.setScene(scene);
+    orbelio::ViewportBridge bridge(state, std::make_shared<UnusedRendererFactory>());
+    ManualExecutor worker;
+    ManualExecutor completions;
+    orbelio::CameraTools tools(state, bridge, worker, completions);
+    QTemporaryDir directory;
+    require(directory.isValid(), "Could not create temporary directory");
+    const auto path = QUrl::fromLocalFile(directory.filePath("unready.json"));
+    tools.exportCamera(path);
+    require(!tools.busy() && tools.status().contains("ready viewport") && worker.tasks.empty() &&
+                !QFileInfo::exists(path.toLocalFile()),
+            "Camera export accepted an uninitialized 0x0 viewport");
+}
 }
 
 int main(int argc, char** argv) {
@@ -206,6 +225,7 @@ int main(int argc, char** argv) {
         screenshotMatchesRequestAndDefersEncoding();
         rejectedWritesAndSceneChangesRecover();
         destroyedReceiverDropsCompletion();
+        exportCameraRequiresReadyViewport();
         std::cout << "Camera bookmarks, deferred output, backpressure and receiver lifetime: PASS\n";
         return 0;
     } catch (const std::exception& error) {

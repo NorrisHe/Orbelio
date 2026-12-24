@@ -924,6 +924,37 @@ void deviceLossStopsPlaybackAndRejectsFurtherLoads() {
     require(fixture.worker.tasks.empty() && fixture.model->loadState() == "Error",
             "A lost device retried rendering without a new device");
 }
+
+void editEqualityAndResetSemantics() {
+    orbelio::GaussianTransform first{};
+    first.offset = {1.f, 2.f, 3.f};
+    first.harmonics = std::make_shared<const orbelio::GaussianShOverrides>(
+        orbelio::GaussianShOverrides{{0, {0.5f, 0.25f, 0.75f}}});
+    orbelio::GaussianTransform second{};
+    second.offset = {1.f, 2.f, 3.f};
+    second.harmonics = std::make_shared<const orbelio::GaussianShOverrides>(
+        orbelio::GaussianShOverrides{{0, {0.5f, 0.25f, 0.75f}}});
+    require(first == second, "GaussianTransform equality should compare SH overrides by value");
+
+    orbelio::GaussianEditLayer layerA{};
+    layerA.transforms =
+        std::make_shared<orbelio::GaussianTransforms>(orbelio::GaussianTransforms{{0, first}});
+    layerA.crop = std::make_shared<orbelio::GaussianCrop>(orbelio::GaussianCrop{0, 2});
+    orbelio::GaussianEditLayer layerB{};
+    layerB.transforms =
+        std::make_shared<orbelio::GaussianTransforms>(orbelio::GaussianTransforms{{0, second}});
+    layerB.crop = std::make_shared<orbelio::GaussianCrop>(orbelio::GaussianCrop{0, 2});
+    require(layerA == layerB, "GaussianEditLayer equality should compare contents by value");
+
+    orbelio::GaussianTransform invalidHarmonic{};
+    invalidHarmonic.harmonics = std::make_shared<const orbelio::GaussianShOverrides>(
+        orbelio::GaussianShOverrides{{orbelio::gaussianShCoefficientCount, {0.f, 0.f, 0.f}}});
+    require(!invalidHarmonic.valid(), "Out-of-range SH override index must fail validation");
+    orbelio::GaussianTransform outOfRangeOpacity{};
+    outOfRangeOpacity.opacity = -0.5f;
+    require(outOfRangeOpacity.opacityLogit(0.f) == -100.f,
+            "Negative opacity should clamp to -100 logit instead of NaN");
+}
 }
 
 int main(int argc, char** argv) {
@@ -952,6 +983,7 @@ int main(int argc, char** argv) {
         closingDropsLateCompletions();
         inspectorTracksCommittedAssetsAndRangeSettings();
         deviceLossStopsPlaybackAndRejectsFurtherLoads();
+        editEqualityAndResetSemantics();
         std::cout << "Model loading, coalescing, stale frames, budgets, recovery and shutdown: PASS\n";
         return 0;
     } catch (const std::exception& error) {

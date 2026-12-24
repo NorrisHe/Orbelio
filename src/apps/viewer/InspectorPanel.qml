@@ -63,9 +63,12 @@ ColumnLayout {
             model: ["世界坐标平移", "绕选区中心旋转", "绕选区中心等比缩放", "不透明度", "基础颜色（线性 RGB）"]
                    .concat(panel.shDegree > 0 ? ["方向性 SH"] : [])
             Accessible.name: "选区变换"
-            onActivated: {
-                for (let i = 0; i < translationFields.count; ++i)
-                    translationFields.itemAt(i).clear()
+            onCurrentIndexChanged: {
+                for (let i = 0; i < translationFields.count; ++i) {
+                    const field = translationFields.itemAt(i)
+                    if (field)
+                        field.clear()
+                }
             }
         }
         ComboBox {
@@ -105,7 +108,7 @@ ColumnLayout {
             objectName: "applyGaussianTranslationButton"
             text: ["应用平移", "应用旋转", "应用缩放", "应用不透明度", "应用颜色", "应用 SH"][transformMode.currentIndex]
             enabled: panel.selectionEditable &&
-                     (transformMode.currentIndex < 3 || (translationFields.itemAt(0)?.text.trim() ?? "") !== "") &&
+                     (transformMode.currentIndex < 2 || (translationFields.itemAt(0)?.text.trim() ?? "") !== "") &&
                      (transformMode.currentIndex < 4 || ((translationFields.itemAt(1)?.text.trim() ?? "") !== "" &&
                                                           (translationFields.itemAt(2)?.text.trim() ?? "") !== "")) &&
                      (transformMode.currentIndex !== 5 || shCoefficient.currentIndex >= 0)
@@ -127,7 +130,7 @@ ColumnLayout {
         UiButton {
             visible: transformMode.currentIndex >= 4
             text: "恢复原始系数"
-            enabled: panel.selectionEditable
+            enabled: panel.selectionEditable && (transformMode.currentIndex !== 5 || shCoefficient.currentIndex >= 0)
             onClicked: editor.gaussianSelection.resetShCoefficient(transformMode.currentIndex === 4 ?
                                                                     0 : shCoefficient.currentIndex + 1)
         }
