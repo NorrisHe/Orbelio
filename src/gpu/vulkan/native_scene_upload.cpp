@@ -45,8 +45,12 @@ double temporalPageScore(const GaussianTemporalView& temporal,
     for (std::size_t sample = 0; sample < samples; ++sample) {
         const auto index = first + sample * count / samples;
         const auto source = sampledGaussian(index, sourceCount, requestedCount);
+        const auto variance = temporal.variances[source];
+        if (!(variance > 0) || !std::isfinite(variance)) {
+            continue;
+        }
         const auto delta = time - temporal.times[source];
-        score += std::exp(-.5 * delta * delta / temporal.variances[source]);
+        score += std::exp(-.5 * delta * delta / variance);
     }
     return score * double(count) / double(samples);
 }
@@ -638,8 +642,11 @@ void NativeSceneUpload::reserveModel(std::size_t end) {
 }
 
 void NativeSceneUpload::commitUpload(std::size_t end) {
+    constexpr std::size_t retainedEditStagingLimit = 4 * 1024 * 1024;
     uploadedTransforms_ = transforms_;
-    destroyBuffer(allocator_, editStaging_);
+    if (editStaging_.capacity > retainedEditStagingLimit) {
+        destroyBuffer(allocator_, editStaging_);
+    }
     if (limitedPreview()) {
         const auto first = nextMissingPage(uploadedCount_, end);
         if (first < end) {

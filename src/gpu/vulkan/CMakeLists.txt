@@ -69,8 +69,9 @@ foreach(variant IN ITEMS native_quad_depth.vert native_quad_depth.frag native_co
     add_custom_command(OUTPUT "${shader_spv}"
         COMMAND "${ORBELIO_GLSLC}" --target-env=vulkan1.2 ${variant_defines}
             -I "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/${source}" -o "${shader_spv}"
-        DEPENDS "${source}" native_splat.glsl native_alpha.glsl native_sort_parameters.glsl native_sort_votes.glsl
-            native_tile_control.glsl native_tile_parameters.glsl native_tile_intersection.glsl VERBATIM)
+        DEPENDS "${source}" native_project_parameters.glsl native_sh.glsl native_splat.glsl native_alpha.glsl
+            native_sort_parameters.glsl native_sort_votes.glsl native_tile_control.glsl
+            native_tile_parameters.glsl native_tile_intersection.glsl VERBATIM)
     list(APPEND native_shader_binaries "${shader_spv}")
 endforeach()
 add_custom_target(orbelio_native_shaders DEPENDS ${native_shader_binaries})

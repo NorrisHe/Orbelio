@@ -77,9 +77,12 @@ void reserveBuffer(VmaAllocator allocator,
 }
 
 VkDeviceAddress bufferAddress(DeviceContext context, const NativeBuffer& buffer) {
-    auto info = vkInfo<VkBufferDeviceAddressInfo>(VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO);
-    info.buffer = buffer.handle;
-    return vkGetBufferDeviceAddress(context.device, &info);
+    if (!buffer.address && buffer.handle) {
+        auto info = vkInfo<VkBufferDeviceAddressInfo>(VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO);
+        info.buffer = buffer.handle;
+        buffer.address = vkGetBufferDeviceAddress(context.device, &info);
+    }
+    return buffer.address;
 }
 
 void destroyPipeline(DeviceContext context, NativePipeline& pipeline) noexcept {
@@ -192,6 +195,25 @@ void nativeImageBarrier(VkCommandBuffer command,
                         VkPipelineStageFlags destinationStage,
                         const VkImageMemoryBarrier& barrier) {
     vkCmdPipelineBarrier(command, sourceStage, destinationStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+
+void nativeImageBarriers(VkCommandBuffer command,
+                         VkPipelineStageFlags sourceStage,
+                         VkPipelineStageFlags destinationStage,
+                         std::span<const VkImageMemoryBarrier> barriers) {
+    if (barriers.empty()) {
+        return;
+    }
+    vkCmdPipelineBarrier(command,
+                         sourceStage,
+                         destinationStage,
+                         0,
+                         0,
+                         nullptr,
+                         0,
+                         nullptr,
+                         static_cast<std::uint32_t>(barriers.size()),
+                         barriers.data());
 }
 
 void nativeMemoryBarrier(VkCommandBuffer command,
