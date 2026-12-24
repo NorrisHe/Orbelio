@@ -76,19 +76,6 @@ void NativeFrameOutput::createComposePipeline(std::string_view directory,
                         sizeof(ComposeParameters));
 }
 
-static void makeWritable(VkCommandBuffer command, VkImage image, bool initialized) {
-    auto barrier =
-        imageBarrier(image,
-                     initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-                     VK_IMAGE_LAYOUT_GENERAL);
-    barrier.srcAccessMask = initialized ? VK_ACCESS_SHADER_READ_BIT : 0;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    nativeImageBarrier(command,
-                       initialized ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                       barrier);
-}
-
 void NativeFrameOutput::bindComposeImages(VkCommandBuffer command,
                                           const NativePipeline& pipeline,
                                           VkImageView display,
@@ -122,15 +109,30 @@ void NativeFrameOutput::bindComposeImages(VkCommandBuffer command,
 void NativeFrameOutput::composeImage(VkCommandBuffer command,
                                      const FrameState& frame,
                                      NativeDisplayTarget display) {
-    makeWritable(command, display.image, display.initialized);
+    std::array<VkImageMemoryBarrier, 3> barriers{};
+    std::size_t barrierCount = 0;
+    auto queueWritable = [&](VkImage image, bool initialized) {
+        auto barrier =
+            imageBarrier(image,
+                         initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_GENERAL);
+        barrier.srcAccessMask = initialized ? VK_ACCESS_SHADER_READ_BIT : 0;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barriers[barrierCount++] = barrier;
+    };
+    queueWritable(display.image, display.initialized);
     RenderOutput outputs = RenderOutput::Display;
     for (auto* target : {&targets_.colorAlpha, &targets_.depth}) {
         if (target->resource.image) {
-            makeWritable(command, target->resource.image, target->hasContent);
+            queueWritable(target->resource.image, target->hasContent);
             outputs =
                 outputs | (target == &targets_.depth ? RenderOutput::Depth : RenderOutput::FloatColorAlpha);
         }
     }
+    nativeImageBarriers(command,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        std::span(barriers).first(barrierCount));
     const bool withFloat = outputs != RenderOutput::Display;
     const auto& pipeline = withFloat ? composeFloat_ : compose_;
     bindComposeImages(command, pipeline, display.view, withFloat);

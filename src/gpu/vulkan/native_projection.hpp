@@ -26,6 +26,7 @@ public:
                  const NativeSceneUpload& model,
                  std::uint32_t count,
                  bool diagnostics);
+    void commitCropMask(std::shared_ptr<const std::vector<std::uint32_t>> crop);
     void shade(VkCommandBuffer command,
                const FrameState& frame,
                const CameraView& camera,

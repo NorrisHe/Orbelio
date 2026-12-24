@@ -112,6 +112,42 @@ TargetImage createTargetImage(VmaAllocator allocator,
     return created;
 }
 
+void distributeHeapBudget(const VkPhysicalDeviceMemoryProperties& properties,
+                          bool deviceLocal,
+                          VkDeviceSize budget,
+                          std::array<VkDeviceSize, VK_MAX_MEMORY_HEAPS>& limits) {
+    std::array<bool, VK_MAX_MEMORY_HEAPS> saturated{};
+    VkDeviceSize remaining = budget;
+    while (remaining > 0) {
+        std::uint32_t active = 0;
+        for (std::uint32_t i = 0; i < properties.memoryHeapCount; ++i) {
+            const bool local = (properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
+            if (local == deviceLocal && !saturated[i] && limits[i] < properties.memoryHeaps[i].size) {
+                ++active;
+            }
+        }
+        if (!active) {
+            break;
+        }
+        const auto share = std::max<VkDeviceSize>(1, remaining / active);
+        VkDeviceSize distributed = 0;
+        for (std::uint32_t i = 0; i < properties.memoryHeapCount && remaining > distributed; ++i) {
+            const bool local = (properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
+            if (local != deviceLocal || saturated[i]) {
+                continue;
+            }
+            const auto room = properties.memoryHeaps[i].size - limits[i];
+            const auto add = std::min({share, room, remaining - distributed});
+            limits[i] += add;
+            distributed += add;
+            if (limits[i] >= properties.memoryHeaps[i].size) {
+                saturated[i] = true;
+            }
+        }
+        remaining -= distributed;
+    }
+}
+
 std::array<VkDeviceSize, VK_MAX_MEMORY_HEAPS> heapBudgetLimits(DeviceContext context,
                                                                std::size_t budgetBytes) {
     VkPhysicalDeviceMemoryProperties properties{};
@@ -128,11 +164,8 @@ std::array<VkDeviceSize, VK_MAX_MEMORY_HEAPS> heapBudgetLimits(DeviceContext con
                             : hostHeaps              ? budgetBytes
                                                      : 0;
     const auto deviceBudget = budgetBytes - hostBudget;
-    for (std::uint32_t i = 0; i < properties.memoryHeapCount; ++i) {
-        const auto local = (properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
-        limits[i] = std::min<VkDeviceSize>(properties.memoryHeaps[i].size,
-                                           local ? deviceBudget / deviceHeaps : hostBudget / hostHeaps);
-    }
+    distributeHeapBudget(properties, true, deviceBudget, limits);
+    distributeHeapBudget(properties, false, hostBudget, limits);
     return limits;
 }
 } // namespace
@@ -456,7 +489,7 @@ void BootstrapRenderer::readGpuTimestamps() {
                                   sizeof(ticks),
                                   ticks.data(),
                                   sizeof(std::uint64_t),
-                                  VK_QUERY_RESULT_64_BIT),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT),
             "vkGetQueryPoolResults");
     const auto mask = timestampBits_ >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << timestampBits_) - 1;
     report_.frame.gpuRenderMs =
