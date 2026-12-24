@@ -28,6 +28,9 @@ public:
             sum_ += *value;
             ++validCount_;
         }
+        if (!validCount_) {
+            sum_ = 0;
+        }
         cursor_ = (cursor_ + 1) % samples_.size();
     }
 
@@ -38,6 +41,9 @@ public:
     }
 
     std::optional<double> percentile(double p) const {
+        if (!std::isfinite(p)) {
+            return {};
+        }
         std::vector<double> sorted;
         for (auto sample : samples_) {
             if (sample) {

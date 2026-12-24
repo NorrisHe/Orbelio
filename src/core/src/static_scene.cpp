@@ -83,8 +83,13 @@ void fitWeightedAxis(FramingBounds& bounds,
     bounds.setAxis(component, low, high);
 }
 
-FramingBounds fitDetailBounds(const StaticScene& scene, std::vector<float>& weights) {
+FramingBounds fitDetailBounds(const StaticScene& scene,
+                              std::vector<float>& weights,
+                              const FramingBounds& fallback) {
     const auto totalWeight = buildFramingWeights(scene, weights);
+    if (!(totalWeight > 0) || !std::isfinite(totalWeight)) {
+        return fallback;
+    }
     std::vector<WeightedCoordinate> coordinates(weights.size());
     FramingBounds bounds{};
     for (std::size_t component = 0; component < bounds.center.size(); ++component) {
@@ -114,8 +119,9 @@ void fitRobustBounds(StaticScene& scene, std::size_t count) {
             component, axis[count / centralFramingTrim], axis[count - 1 - count / centralFramingTrim]);
     }
     // A separated background shell requires framing the dense detail, rather than the whole environment.
-    const auto framing =
-        outer.radius() > backgroundExtentRatio * central.radius() ? fitDetailBounds(scene, axis) : outer;
+    const auto framing = outer.radius() > backgroundExtentRatio * central.radius()
+                             ? fitDetailBounds(scene, axis, outer)
+                             : outer;
     scene.center = framing.center;
     scene.radius = framing.radius();
     scene.centerBounds = exact;

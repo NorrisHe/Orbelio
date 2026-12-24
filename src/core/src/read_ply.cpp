@@ -544,79 +544,6 @@ std::vector<std::array<float, chunkComponents>> readChunks(Cursor& cursor, const
     return frames;
 }
 
-void readPackedVertices(Cursor& cursor,
-                        const Element& vertex,
-                        const std::vector<std::array<float, chunkComponents>>& frames,
-                        StaticScene& scene) {
-    constexpr std::array<std::string_view, 4> names = {
-        "packed_position", "packed_rotation", "packed_scale", "packed_color"};
-    require(vertex.properties.size() == names.size(), "Invalid compressed PLY vertex");
-    std::array<int, 4> mapping{};
-    for (std::size_t i = 0; i < names.size(); ++i) {
-        const auto index = propertyIndex(vertex, names[i]);
-        require(index >= 0 && vertex.properties[index].type == Scalar::u32, "Invalid packed PLY property");
-        mapping[index] = static_cast<int>(i);
-    }
-    constexpr auto rowBytes = sizeof(std::uint32_t) * names.size();
-    std::size_t next = 0;
-    for (std::size_t i = 0; i < scene.count(); ++i) {
-        const auto source = sampledGaussian(i, vertex.count, scene.count());
-        cursor.skipBytes(checkedProduct(source - next, rowBytes));
-        std::array<std::uint32_t, 4> words{};
-        for (std::size_t j = 0; j < names.size(); ++j) {
-            words[mapping[j]] = static_cast<std::uint32_t>(cursor.property(vertex.properties[j]));
-        }
-        unpackVertex(scene, i, words, frames[source / chunkSize]);
-        next = source + 1;
-    }
-    cursor.skipBytes(checkedProduct(vertex.count - next, rowBytes));
-}
-
-void readCompressedSh(Cursor& cursor, const Element& sh, StaticScene& scene) {
-    const auto rest = scene.shRestCoefficients() * 3;
-    require(sh.properties.size() == rest, "Invalid compressed PLY SH properties");
-    std::vector<std::size_t> targets(rest);
-    for (std::size_t i = 0; i < rest; ++i) {
-        const auto property = propertyIndex(sh, "f_rest_" + std::to_string(i));
-        require(property >= 0 && sh.properties[property].type == Scalar::u8,
-                "Invalid compressed PLY SH property");
-        targets[property] = (i % (rest / 3)) * 3 + i / (rest / 3);
-    }
-    std::size_t next = 0;
-    for (std::size_t i = 0; i < scene.count(); ++i) {
-        const auto source = sampledGaussian(i, sh.count, scene.count());
-        cursor.skipBytes(checkedProduct(source - next, rest));
-        for (std::size_t j = 0; j < rest; ++j) {
-            const auto code = static_cast<unsigned>(cursor.property(sh.properties[j]));
-            const auto normalized = code == 0 ? 0.f : code == byteMask ? 1.f : (float(code) + .5f) / 256.f;
-            scene.shRest[i * rest + targets[j]] = (normalized - .5f) * compressedShRange;
-        }
-        next = source + 1;
-    }
-    cursor.skipBytes(checkedProduct(sh.count - next, rest));
-}
-
-StaticScene compressed(Cursor& cursor, const Header& header, DecodeContext& context, const Element& vertex) {
-    const auto* chunks = findElement(header, "chunk");
-    const auto* sh = findElement(header, "sh");
-    const auto rest = sh ? restCount(*sh) : 0;
-    require(chunks && chunks == &header.elements.front() &&
-                chunks->count == (vertex.count + chunkSize - 1) / chunkSize,
-            "Invalid compressed PLY chunks");
-    require(header.elements.size() == (sh ? 3uz : 2uz) && &header.elements[1] == &vertex &&
-                (!sh || (sh == &header.elements.back() && sh->count == vertex.count)),
-            "Invalid compressed PLY elements");
-    WorkingReservation framesMemory(
-        context, checkedProduct(chunks->count, sizeof(std::array<float, chunkComponents>)));
-    auto scene = createPlyScene(context, vertex.count, shDegreeForRest(rest), "Compressed PLY");
-    const auto frames = readChunks(cursor, *chunks);
-    readPackedVertices(cursor, vertex, frames, scene);
-    if (sh) {
-        readCompressedSh(cursor, *sh, scene);
-    }
-    return scene;
-}
-
 std::size_t fixedRowBytes(const Element& element) {
     constexpr std::array<std::size_t, 8> scalarBytes{1, 1, 2, 2, 4, 4, 4, 8};
     std::size_t bytes = 0;
@@ -639,6 +566,81 @@ void skipRows(Cursor& cursor, const Element& element, std::size_t count, std::si
             cursor.property(property);
         }
     }
+}
+
+void readPackedVertices(Cursor& cursor,
+                        const Element& vertex,
+                        const std::vector<std::array<float, chunkComponents>>& frames,
+                        StaticScene& scene,
+                        bool ascii) {
+    constexpr std::array<std::string_view, 4> names = {
+        "packed_position", "packed_rotation", "packed_scale", "packed_color"};
+    require(vertex.properties.size() == names.size(), "Invalid compressed PLY vertex");
+    std::array<int, 4> mapping{};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto index = propertyIndex(vertex, names[i]);
+        require(index >= 0 && vertex.properties[index].type == Scalar::u32, "Invalid packed PLY property");
+        mapping[index] = static_cast<int>(i);
+    }
+    const auto stride = ascii ? 0 : sizeof(std::uint32_t) * names.size();
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < scene.count(); ++i) {
+        const auto source = sampledGaussian(i, vertex.count, scene.count());
+        skipRows(cursor, vertex, source - next, stride);
+        std::array<std::uint32_t, 4> words{};
+        for (std::size_t j = 0; j < names.size(); ++j) {
+            words[mapping[j]] = static_cast<std::uint32_t>(cursor.property(vertex.properties[j]));
+        }
+        unpackVertex(scene, i, words, frames[source / chunkSize]);
+        next = source + 1;
+    }
+    skipRows(cursor, vertex, vertex.count - next, stride);
+}
+
+void readCompressedSh(Cursor& cursor, const Element& sh, StaticScene& scene, bool ascii) {
+    const auto rest = scene.shRestCoefficients() * 3;
+    require(sh.properties.size() == rest, "Invalid compressed PLY SH properties");
+    std::vector<std::size_t> targets(rest);
+    for (std::size_t i = 0; i < rest; ++i) {
+        const auto property = propertyIndex(sh, "f_rest_" + std::to_string(i));
+        require(property >= 0 && sh.properties[property].type == Scalar::u8,
+                "Invalid compressed PLY SH property");
+        targets[property] = (i % (rest / 3)) * 3 + i / (rest / 3);
+    }
+    const auto stride = ascii ? 0 : rest;
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < scene.count(); ++i) {
+        const auto source = sampledGaussian(i, sh.count, scene.count());
+        skipRows(cursor, sh, source - next, stride);
+        for (std::size_t j = 0; j < rest; ++j) {
+            const auto code = static_cast<unsigned>(cursor.property(sh.properties[j]));
+            const auto normalized = code == 0 ? 0.f : code == byteMask ? 1.f : (float(code) + .5f) / 256.f;
+            scene.shRest[i * rest + targets[j]] = (normalized - .5f) * compressedShRange;
+        }
+        next = source + 1;
+    }
+    skipRows(cursor, sh, sh.count - next, stride);
+}
+
+StaticScene compressed(Cursor& cursor, const Header& header, DecodeContext& context, const Element& vertex) {
+    const auto* chunks = findElement(header, "chunk");
+    const auto* sh = findElement(header, "sh");
+    const auto rest = sh ? restCount(*sh) : 0;
+    require(chunks && chunks == &header.elements.front() &&
+                chunks->count == (vertex.count + chunkSize - 1) / chunkSize,
+            "Invalid compressed PLY chunks");
+    require(header.elements.size() == (sh ? 3uz : 2uz) && &header.elements[1] == &vertex &&
+                (!sh || (sh == &header.elements.back() && sh->count == vertex.count)),
+            "Invalid compressed PLY elements");
+    WorkingReservation framesMemory(
+        context, checkedProduct(chunks->count, sizeof(std::array<float, chunkComponents>)));
+    auto scene = createPlyScene(context, vertex.count, shDegreeForRest(rest), "Compressed PLY");
+    const auto frames = readChunks(cursor, *chunks);
+    readPackedVertices(cursor, vertex, frames, scene, header.ascii);
+    if (sh) {
+        readCompressedSh(cursor, *sh, scene, header.ascii);
+    }
+    return scene;
 }
 
 void readOrdinaryVertices(Cursor& cursor,
@@ -671,7 +673,7 @@ StaticScene ordinary(Cursor& cursor, const Header& header, DecodeContext& contex
         if (&element == &vertex) {
             readOrdinaryVertices(cursor, vertex, targets, scene, header.ascii);
         } else if (!element.properties.empty()) {
-            skipRows(cursor, element, element.count, 0);
+            skipRows(cursor, element, element.count, header.ascii ? 0 : fixedRowBytes(element));
         }
     }
     return scene;

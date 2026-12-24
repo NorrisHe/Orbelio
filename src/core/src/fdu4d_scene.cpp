@@ -18,6 +18,15 @@ float evaluateFduGaussian(const Fdu4dScene& source,
                           std::span<float, 3> sh0,
                           std::span<float> shRest,
                           const GaussianShOverrides* harmonics) {
+    const auto coefficientFloats = shRest.size() + 3;
+    detail::require(input < source.times.size() && input < source.variances.size() &&
+                        (input + 1) * 3 <= source.spatial.positions.size() &&
+                        (input + 1) * 3 <= source.spatial.sh0.size() &&
+                        (input + 1) * 3 <= source.velocities.size() &&
+                        (shRest.empty() || (input + 1) * shRest.size() <= source.spatial.shRest.size()) &&
+                        (!source.temporalDegree ||
+                         (input + 1) * source.temporalDegree * coefficientFloats <= source.temporalSh.size()),
+                    "FDU Gaussian evaluation buffer mismatch");
     const auto dt = time - source.times[input];
     const auto weight = std::exp(-.5 * dt * dt / source.variances[input]);
     const auto alpha = weight / (1. + std::exp(-double(sourceOpacityLogit)));
@@ -30,7 +39,6 @@ float evaluateFduGaussian(const Fdu4dScene& source,
         position[axis] =
             float(source.spatial.positions[input * 3 + axis] + source.velocities[input * 3 + axis] * dt);
     }
-    const auto coefficientFloats = shRest.size() + 3;
     for (unsigned band = 0; band < source.temporalDegree; ++band) {
         const auto factor =
             float(std::cos(2 * std::numbers::pi * (band + 1) * dt / (source.endTime - source.startTime)));
@@ -48,14 +56,24 @@ double FduPageSource::selectionTime(double time) {
 }
 
 std::vector<std::size_t> FduPageSource::pagesAt(double time, std::size_t gpuBudget) const {
+    if (!std::isfinite(time)) {
+        throw std::invalid_argument("FDU page selection time must be finite");
+    }
     const auto selectedTime = selectionTime(time);
     const auto count = samples.size() / samplesPerPage;
-    const auto limit = std::min({count, pageLimit, gpuBudget ? gpuBudget / gpuBytesPerPage : pageLimit});
+    const auto budgetLimit = gpuBudget && gpuBytesPerPage ? gpuBudget / gpuBytesPerPage : pageLimit;
+    const auto limit = std::min({count, pageLimit, budgetLimit});
+    if (!limit) {
+        return {};
+    }
     std::vector<std::pair<double, std::size_t>> ranked;
     ranked.reserve(count);
     for (std::size_t page = 0; page < count; ++page) {
         double score = 0;
         for (const auto sample : std::span(samples).subspan(page * samplesPerPage, samplesPerPage)) {
+            if (!(sample.variance > 0) || !std::isfinite(sample.time) || !std::isfinite(sample.variance)) {
+                continue;
+            }
             const auto delta = selectedTime - sample.time;
             score += std::exp(-.5 * delta * delta / sample.variance);
         }

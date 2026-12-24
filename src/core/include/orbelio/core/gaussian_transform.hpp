@@ -67,8 +67,11 @@ struct GaussianTransform {
         if (!opacity) {
             return original;
         }
-        if (*opacity == 0 || *opacity == 1) {
-            return *opacity == 0 ? -100 : 100;
+        if (!std::isfinite(*opacity) || *opacity <= 0) {
+            return -100;
+        }
+        if (*opacity >= 1) {
+            return 100;
         }
         return std::log(*opacity / (1 - *opacity));
     }
@@ -101,11 +104,24 @@ struct GaussianTransform {
 
     bool valid() const {
         const auto [w, x, y, z] = rotation;
-        return std::abs(w * w + x * x + y * y + z * z - 1) < .001f && std::abs(logScale) <= 20 &&
-               std::isfinite(offset[0]) && std::isfinite(offset[1]) && std::isfinite(offset[2]) &&
-               (!opacity || (*opacity >= 0 && *opacity <= 1)) &&
-               (visibility == GaussianVisibility::Visible || visibility == GaussianVisibility::Hidden ||
-                visibility == GaussianVisibility::Deleted);
+        const bool geometryValid =
+            std::abs(w * w + x * x + y * y + z * z - 1) < .001f && std::abs(logScale) <= 20 &&
+            std::isfinite(offset[0]) && std::isfinite(offset[1]) && std::isfinite(offset[2]) &&
+            (!opacity || (std::isfinite(*opacity) && *opacity >= 0 && *opacity <= 1)) &&
+            (visibility == GaussianVisibility::Visible || visibility == GaussianVisibility::Hidden ||
+             visibility == GaussianVisibility::Deleted);
+        if (!geometryValid) {
+            return false;
+        }
+        if (harmonics) {
+            for (const auto& entry : *harmonics) {
+                if (entry.index >= gaussianShCoefficientCount || !std::isfinite(entry.value[0]) ||
+                    !std::isfinite(entry.value[1]) || !std::isfinite(entry.value[2])) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 };
 }

@@ -116,11 +116,14 @@ Layout readLayout(const Bytes& bytes) {
             "Invalid KSPLAT sections/compression mode");
     layout.dataOffset = fileHeaderBytes + checkedProduct(layout.sections, sectionHeaderBytes);
     bytes.slice(0, layout.dataOffset);
-    if (bytes.f32(mainField::shMin) != 0) {
-        layout.shMin = bytes.f32(mainField::shMin);
+    const auto shMin = bytes.f32(mainField::shMin);
+    const auto shMax = bytes.f32(mainField::shMax);
+    require(std::isfinite(shMin) && std::isfinite(shMax), "Invalid KSPLAT SH range");
+    if (shMin != 0) {
+        layout.shMin = shMin;
     }
-    if (bytes.f32(mainField::shMax) != 0) {
-        layout.shMax = bytes.f32(mainField::shMax);
+    if (shMax != 0) {
+        layout.shMax = shMax;
     }
     std::size_t total = 0;
     auto end = layout.dataOffset;

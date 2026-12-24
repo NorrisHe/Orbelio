@@ -122,7 +122,7 @@ public:
             return;
         }
         fdu4d_ = std::move(scene);
-        sequenceTime_ = fdu4d_->clampTime(time);
+        sequenceTime_ = fdu4d_ ? std::optional<double>(fdu4d_->clampTime(time)) : std::nullopt;
         ++sceneVersion_;
     }
 

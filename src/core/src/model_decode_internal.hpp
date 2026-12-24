@@ -28,6 +28,11 @@ inline std::size_t checkedProduct(std::size_t count, std::size_t stride) {
     return count * stride;
 }
 
+inline std::size_t checkedSum(std::size_t first, std::size_t second) {
+    require(first <= std::numeric_limits<std::size_t>::max() - second, "Model size overflow");
+    return first + second;
+}
+
 inline float logit(float alpha) {
     alpha = std::clamp(alpha, alphaEpsilon, 1.f - alphaEpsilon);
     return std::log(alpha / (1.f - alpha));
@@ -116,6 +121,9 @@ struct WorkingBytes {
     WorkingBytes(WorkingBytes&&) noexcept = default;
 };
 
+DecodedScene decodeSceneWithContext(std::span<const std::byte> bytes,
+                                    std::string_view filename,
+                                    DecodeContext& context);
 void finishDecodedScene(StaticScene& scene);
 void validateDecodedScene(StaticScene& scene);
 void normalizeRotation(StaticScene& scene, std::size_t index);

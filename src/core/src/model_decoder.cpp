@@ -31,13 +31,11 @@ StaticScene decodeModel(std::span<const std::byte> bytes,
     return std::move(std::get<StaticScene>(decoded));
 }
 
-DecodedScene decodeScene(std::span<const std::byte> bytes,
-                         std::string_view filename,
-                         const ModelLimits& limits,
-                         const MemoryBudget& resident,
-                         ModelAssetResolver resolver) {
-    detail::require(!bytes.empty() && bytes.size() <= limits.inputBytes, "Input exceeds model byte budget");
-    detail::DecodeContext context{limits, resident, std::move(resolver)};
+DecodedScene detail::decodeSceneWithContext(std::span<const std::byte> bytes,
+                                            std::string_view filename,
+                                            DecodeContext& context) {
+    detail::require(!bytes.empty() && bytes.size() <= context.limits.inputBytes,
+                    "Input exceeds model byte budget");
     const auto extension = detail::extensionOf(filename);
     const std::string_view prefix(reinterpret_cast<const char*>(bytes.data()), std::min(bytes.size(), 4uz));
     if (prefix == "FDU4" || extension == ".fdu4d") {
@@ -59,5 +57,14 @@ DecodedScene decodeScene(std::span<const std::byte> bytes,
     auto scene = reader(bytes, context);
     detail::finishDecodedScene(scene);
     return scene;
+}
+
+DecodedScene decodeScene(std::span<const std::byte> bytes,
+                         std::string_view filename,
+                         const ModelLimits& limits,
+                         const MemoryBudget& resident,
+                         ModelAssetResolver resolver) {
+    detail::DecodeContext context{limits, resident, std::move(resolver)};
+    return detail::decodeSceneWithContext(bytes, filename, context);
 }
 }

@@ -1,4 +1,5 @@
 #include <orbelio/core/ply_sequence.hpp>
+#include "model_decode_internal.hpp"
 #include <json/json.h>
 #include <algorithm>
 #include <cmath>
@@ -47,8 +48,9 @@ std::string frameAsset(std::string_view asset, const Json::Value& value) {
     }
     const auto name = value.asString();
     const auto relative = utf8Path(name);
+    const auto extension = detail::extensionOf(relative.filename().string());
     if (name.empty() || name.find_first_of(":\\") != std::string::npos ||
-        name.find('\0') != std::string::npos || relative.has_root_path() || relative.extension() != ".ply") {
+        name.find('\0') != std::string::npos || relative.has_root_path() || extension != ".ply") {
         throw std::runtime_error("Sequence frame path must be a relative .ply file");
     }
     for (const auto& component : relative) {
@@ -63,14 +65,20 @@ std::string frameAsset(std::string_view asset, const Json::Value& value) {
 }
 
 bool isPlySequence(std::span<const std::byte> bytes, std::string_view asset) {
-    if (asset.ends_with(".gsseq")) {
+    const auto extension = detail::extensionOf(asset);
+    if (extension == ".gsseq") {
         return true;
     }
-    if (!asset.ends_with(".json") || bytes.size() > manifestByteLimit) {
+    if (extension != ".json" || bytes.size() > manifestByteLimit) {
         return false;
     }
-    const auto root = manifestJson(bytes);
-    return root["schema"].isString() && root["schema"].asString() == "orbelio.ply-sequence";
+    try {
+        const auto root = manifestJson(bytes);
+        return root.isObject() && root["schema"].isString() &&
+               root["schema"].asString() == "orbelio.ply-sequence";
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 PlySequence decodePlySequence(std::span<const std::byte> bytes,
@@ -92,6 +100,9 @@ PlySequence decodePlySequence(std::span<const std::byte> bytes,
     result.frames.reserve(entries.size());
     double previous = -1;
     for (const auto& entry : entries) {
+        if (!entry.isObject()) {
+            throw std::runtime_error("Sequence frame entry must be a JSON object");
+        }
         const auto timestamp = finiteTime(entry["timestampSeconds"]);
         if (timestamp <= previous) {
             throw std::runtime_error("Sequence timestamps must be strictly increasing");

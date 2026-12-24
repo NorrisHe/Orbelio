@@ -196,13 +196,19 @@ void CameraState::pan(float horizontalFraction, float verticalFraction) {
         return;
     }
     const auto basis = cameraBasis(*this);
-    float span = distance / focalPixels(*this, 1);
+    float span = 0;
     if (projection == CameraProjection::Orthographic) {
         span = orthographicSpan;
         if (intrinsics) {
             span = intrinsics->width <= intrinsics->height ? intrinsics->width / intrinsics->fx
                                                            : intrinsics->height / intrinsics->fy;
         }
+    } else if (intrinsics) {
+        const auto ratio = intrinsics->width <= intrinsics->height ? intrinsics->width / intrinsics->fx
+                                                                   : intrinsics->height / intrinsics->fy;
+        span = distance * ratio;
+    } else {
+        span = distance / focalPixels(*this, 1);
     }
     auto next = target;
     for (std::size_t axis = 0; axis < target.size(); ++axis) {

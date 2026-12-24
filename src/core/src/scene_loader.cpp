@@ -158,12 +158,12 @@ void readModel(IAssetReader& reader,
         bytes = readAsset(reader, pool, frameAsset, context.limits, result.timings, now);
         checkCancelled(stop);
     }
-    auto resolver = [&](std::string_view name) {
+    context.resolver = [&](std::string_view name) {
         return reader.readRelated(asset, name, pool, context.limits.inputBytes);
     };
     // Associated SOG reads are part of decoding until that decoder exposes separate phases.
     StageTimer timer(result.timings.decodeMs, now);
-    assignScene(result, decodeScene(bytes.bytes(), frameAsset, context.limits, context.resident, resolver));
+    assignScene(result, detail::decodeSceneWithContext(bytes.bytes(), frameAsset, context));
 }
 
 void readFduPages(IAssetReader& reader,
