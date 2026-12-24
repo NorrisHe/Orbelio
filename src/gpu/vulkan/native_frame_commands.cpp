@@ -123,7 +123,7 @@ void NativeFrameCommands::readTicks(std::uint32_t first, std::span<std::uint64_t
                                   values.size_bytes(),
                                   values.data(),
                                   sizeof(values[0]),
-                                  VK_QUERY_RESULT_64_BIT),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT),
             "vkGetQueryPoolResults native");
 }
 
@@ -198,7 +198,7 @@ void NativeFrameCommands::readStatistics(BackendStats& stats, bool captured) {
                                   sizeof(invocations),
                                   &invocations,
                                   sizeof(invocations),
-                                  VK_QUERY_RESULT_64_BIT),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT),
             "read fragment statistics");
     stats.fragmentShaderInvocations = invocations;
 }

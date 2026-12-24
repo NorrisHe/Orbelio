@@ -14,6 +14,7 @@ struct NativeBuffer {
     VmaAllocation allocation = VK_NULL_HANDLE;
     std::size_t capacity = 0;
     void* mapped = nullptr;
+    mutable VkDeviceAddress address = 0;
 };
 
 struct NativeBufferCounts {
@@ -69,4 +70,8 @@ void nativeImageBarrier(VkCommandBuffer command,
                         VkPipelineStageFlags sourceStage,
                         VkPipelineStageFlags destinationStage,
                         const VkImageMemoryBarrier& barrier);
+void nativeImageBarriers(VkCommandBuffer command,
+                         VkPipelineStageFlags sourceStage,
+                         VkPipelineStageFlags destinationStage,
+                         std::span<const VkImageMemoryBarrier> barriers);
 }

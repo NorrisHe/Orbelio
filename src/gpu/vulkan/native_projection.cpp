@@ -238,7 +238,6 @@ void NativeProjection::project(VkCommandBuffer command,
                                   crop->data() + first);
             }
         }
-        uploadedCropMask_ = crop;
     }
     if (diagnostics) {
         vkCmdFillBuffer(command, counter_.handle, 0, projectionCounterBytes, 0);
@@ -261,6 +260,10 @@ void NativeProjection::project(VkCommandBuffer command,
                         VK_ACCESS_SHADER_WRITE_BIT,
                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                         VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+}
+
+void NativeProjection::commitCropMask(std::shared_ptr<const std::vector<std::uint32_t>> crop) {
+    uploadedCropMask_ = std::move(crop);
 }
 
 void NativeProjection::shade(VkCommandBuffer command,
@@ -332,6 +335,7 @@ void NativeProjection::reserveNormals(std::size_t targetCount, bool withNormals)
                             sizeof(ProjectParameters));
     } catch (...) {
         destroyPipeline(context_, projectionNormals_);
+        destroyBuffer(allocator_, projectedNormals_);
         throw;
     }
 }

@@ -412,6 +412,9 @@ void NativeTileRaster::bindRaster(VkCommandBuffer command,
 void NativeTileRaster::transitionTargets(VkCommandBuffer command,
                                          const NativeRenderTargets& targets,
                                          bool writing) {
+    std::array<VkImageMemoryBarrier, 3> barriers{};
+    std::size_t count = 0;
+    VkPipelineStageFlags dstStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     for (const auto* target : {&targets.colorAccum, &targets.depthAccum, &targets.normals}) {
         if (!target->resource.image) {
             continue;
@@ -427,13 +430,15 @@ void NativeTileRaster::transitionTargets(VkCommandBuffer command,
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        nativeImageBarrier(command,
-                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                           target == &targets.normals && !writing ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
-                                                                  : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                           barrier);
+        if (target == &targets.normals && !writing) {
+            dstStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        }
+        barriers[count++] = barrier;
     }
+    nativeImageBarriers(command,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        dstStage,
+                        std::span(barriers).first(count));
 }
 
 void NativeTileRaster::recordRaster(VkCommandBuffer command,

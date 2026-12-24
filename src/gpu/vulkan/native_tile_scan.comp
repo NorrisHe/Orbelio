@@ -19,9 +19,7 @@ void main() {
     for (uint stride=1; stride<256; stride*=2) {
         uint previous=lane>=stride ? sums[lane-stride] : 0;
         barrier();
-        uint value=min(sums[lane]+previous,p.capacity+1);
-        barrier();
-        sums[lane]=value;
+        sums[lane]=min(sums[lane]+previous,p.capacity+1);
         barrier();
     }
     if (i<count) offsets[i]=lane==0 ? 0 : sums[lane-1];

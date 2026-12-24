@@ -22,9 +22,14 @@ void main() {
     }
     binTotals[bin] = sum;
     barrier();
-    if (bin>=p.activeRadix) return;
-    uint base = 0;
-    for (uint previous=0; previous<bin; ++previous) base += binTotals[previous];
+    for (uint stride = 1; stride < radix; stride *= 2) {
+        uint previous = bin >= stride ? binTotals[bin - stride] : 0;
+        barrier();
+        binTotals[bin] += previous;
+        barrier();
+    }
+    if (bin >= p.activeRadix) return;
+    uint base = bin == 0 ? 0 : binTotals[bin - 1];
     for (uint chunk=0; chunk<p.chunks; ++chunk) offsets[bin*p.chunks+chunk] += base;
 #ifdef VISIBLE_SORT
     if (bin==p.activeRadix-1) {

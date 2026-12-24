@@ -118,37 +118,46 @@ void main() {
     if (camera.clipping.w != 0 && (camera.cropMask[index / 32u] & (1u << (index % 32u))) == 0u) return;
     bool temporal = (p.controls.w & 4u) != 0;
     vec4 position = p.positions.values[localIndex*(temporal ? 2 : 1)];
+    if (any(isnan(position)) || any(isinf(position))) return;
     float sourceOpacity = 1.0/(1.0+exp(-position.w));
     if (temporal) {
         vec4 motion = p.positions.values[localIndex*2+1];
         // Split time preserves small seeks near a large absolute timestamp.
         float dt = (p.forward.w-motion.w) + p.eye.w;
         float variance = p.orientations.values[localIndex*2+1].w;
+        if (!(variance > 0.0) || isinf(variance)) return;
         float weight = exp(-0.5*dt*dt/variance);
-        if (weight <= 0.05) return;
+        if (!(weight > 0.05)) return;
         position.xyz += motion.xyz*dt;
         sourceOpacity = clamp(sourceOpacity*weight,1e-6,1.0-1e-6);
     }
     vec3 relative = position.xyz-p.eye.xyz;
     vec3 point = vec3(dot(relative,p.right.xyz), dot(relative,p.down.xyz), dot(relative,p.forward.xyz));
     // Finite source coordinates can overflow during the view transform and produce NaN.
-    if (!(point.z > camera.clipping.x && point.z < camera.clipping.y)) return;
+    if (!(point.z > camera.clipping.x && point.z < camera.clipping.y) ||
+        any(isnan(point.xy)) || any(isinf(point.xy))) return;
     vec2 mean = camera.intrinsics.xy*(point.xy/(camera.clipping.z != 0 ? 1.0 : point.z)) + camera.intrinsics.zw;
+    vec4 quat = p.orientations.values[localIndex*2];
+    if (!(dot(quat, quat) > 0.0) || any(isnan(quat)) || any(isinf(quat))) return;
     vec3 scales = p.orientations.values[localIndex*2+1].xyz;
+    if (any(isnan(scales)) || any(isinf(scales)) || any(greaterThan(scales, vec3(80.0)))) return;
 #ifdef NORMAL_OUTPUT
-    mat3 rotation = orientation(p.orientations.values[localIndex*2]);
+    mat3 rotation = orientation(quat);
     Footprint shape = footprint(rotation,scales,point);
 #else
-    Footprint shape = footprint(orientation(p.orientations.values[localIndex*2]), scales, point);
+    Footprint shape = footprint(orientation(quat), scales, point);
 #endif
     float opacity = sourceOpacity;
     if ((p.controls.w & 1u) != 0)
         opacity *= shape.compensation;
-    if (opacity < alphaCutoff) return;
+    if (!(opacity >= alphaCutoff)) return;
     float cutoffPower = log(opacity/alphaCutoff);
     float power = max(4.0, cutoffPower);
     vec2 radius = sqrt(2*power)*shape.sigma;
-    if (any(lessThan(mean+radius, vec2(0))) || any(greaterThan(mean-radius, p.viewport.xy))) return;
+    if (any(isnan(mean)) || any(isinf(mean)) || any(isnan(radius)) || any(isinf(radius)) ||
+        any(isnan(shape.whitening)) || any(isinf(shape.whitening))) return;
+    if (!(all(greaterThanEqual(mean+radius, vec2(0))) &&
+          all(lessThanEqual(mean-radius, p.viewport.xy)))) return;
     vec3 rgb;
     uint attributeView = p.controls.z & 3u;
     if (attributeView == 0) {
@@ -157,7 +166,8 @@ void main() {
     }
     else {
         float value = attributeView == 1 ? point.z : attributeView == 2 ? sourceOpacity : max(scales.x,max(scales.y,scales.z));
-        float gray = attributeView == 2 ? value : (value-p.right.w)/(p.down.w-p.right.w);
+        float span = p.down.w - p.right.w;
+        float gray = attributeView == 2 ? value : (span != 0.0 ? (value-p.right.w)/span : 0.0);
         rgb = vec3(clamp(gray,0,1));
     }
     p.projected.values[index].rectangle = vec4(mean, radius);

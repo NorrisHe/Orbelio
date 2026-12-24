@@ -228,6 +228,7 @@ struct NativeGaussianRenderer::Impl {
         recordFrame(frame, prepared, display);
         report.frame.backendWaitMs = commands.submitAndWait();
         model.commitUpload(prepared.uploadEnd);
+        projection.commitCropMask(model.cropMask());
         output.completeSubmission();
         readResults(frame, report, prepared);
         fillReport(frame, report, prepared);
