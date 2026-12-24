@@ -208,6 +208,7 @@ Fdu4dScene readSelectedPages(IAssetStream& stream,
         readRange(stream, buffer, layout, offset, count);
         offset += count;
     }
+    buffer = {};
     finishDecodedScene(layout.scene.spatial);
     layout.scene.pageSource = std::move(source);
     layout.scene.sourcePages = std::move(pages);
@@ -244,6 +245,7 @@ Fdu4dScene readFdu4dPreview(IAssetStream& stream, BytePool& pool, DecodeContext&
         allocateLayout(layout, context, layout.count);
         auto buffer = inputBuffer(pool, context.limits, layout);
         readRange(stream, buffer, layout, 0, layout.count);
+        buffer = {};
         finishDecodedScene(layout.scene.spatial);
         return std::move(layout.scene);
     }
@@ -257,6 +259,7 @@ Fdu4dScene readFdu4dPages(IAssetStream& stream,
                           DecodeContext& context,
                           std::shared_ptr<const FduPageSource> source,
                           std::vector<std::size_t> pages) {
+    require(bool(source), "Missing FDU page source");
     const auto header = readHeader(stream);
     require(header == source->header && stream.size() == source->fileBytes,
             "FDU source changed after opening");

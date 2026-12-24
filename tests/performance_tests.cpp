@@ -26,6 +26,8 @@ int main() {
     metric.add(-1);
     metric.add(0);
     require(metric.count() == 1 && metric.mean() == 0);
+    require(!metric.percentile(std::numeric_limits<double>::quiet_NaN()));
+    require(!metric.percentile(std::numeric_limits<double>::infinity()));
     bool rejected = false;
     try {
         orbelio::RollingMetric invalid(0);

@@ -86,6 +86,25 @@ void editedShRetainsTemporalAppearance() {
     orbelio::evaluateFduGaussian(source, 0, .5, 1, position, dc, rest, &edit);
     require(dc == std::array{8.f, 17.f, 26.f} && rest[0] == 10.5f,
             "FDU color edit lost its time-varying appearance");
+
+    orbelio::ViewportState state;
+    state.setFduPages(std::make_shared<orbelio::Fdu4dScene>(std::move(source)), .25);
+    state.setFduPages(nullptr, .25);
+    require(!state.hasScene(), "Clearing FDU pages should leave no active scene");
+
+    orbelio::FduPageSource pageSource{};
+    pageSource.sourceCount = 10;
+    pageSource.pageLimit = 1;
+    pageSource.gpuBytesPerPage = 0;
+    pageSource.samples.resize(orbelio::FduPageSource::samplesPerPage, {0.f, 1.f});
+    require(pageSource.pagesAt(0., 64).size() == 1, "Zero gpuBytesPerPage should not divide by zero");
+    bool nanRejected = false;
+    try {
+        (void)pageSource.pagesAt(std::numeric_limits<double>::quiet_NaN(), 0);
+    } catch (const std::invalid_argument&) {
+        nanRejected = true;
+    }
+    require(nanRejected, "NaN time must be rejected by FduPageSource::pagesAt");
 }
 }
 

@@ -67,6 +67,17 @@ void invalidManifests() {
         rejected = true;
     }
     require(rejected, "Manifest metadata escaped the resident memory budget");
+    const std::string arrayJson = "[1, 2, 3]";
+    const auto arrayBytes = std::as_bytes(std::span(arrayJson.data(), arrayJson.size()));
+    require(!orbelio::isPlySequence(arrayBytes, "not_a_sequence.JSON"),
+            "Non-object JSON should not be detected as a PLY sequence or throw");
+    const std::string invalidJson = "{invalid";
+    require(!orbelio::isPlySequence(std::as_bytes(std::span(invalidJson.data(), invalidJson.size())),
+                                    "broken.json"),
+            "Malformed JSON should return false from isPlySequence");
+    require(orbelio::isPlySequence(arrayBytes, "CASE.GSSEQ"),
+            "Case-insensitive .GSSEQ extension should be recognized");
+    reject("{\"path\":\"first.ply\",\"timestampSeconds\":0.125}", "42");
 }
 }
 
