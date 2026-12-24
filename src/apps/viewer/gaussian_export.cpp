@@ -102,20 +102,38 @@ QString appendScene(PlyOutput& output,
                     std::size_t firstId,
                     std::stop_token stop) {
     const auto rest = source.shRestCoefficients();
-    for (std::size_t index = 0; index < source.count(); ++index) {
-        if (index % 4096 == 0 && stop.stop_requested()) {
+    const auto endId = firstId + source.count();
+    auto cropIt =
+        frame.crop ? std::ranges::lower_bound(*frame.crop, firstId) : GaussianCrop::const_iterator{};
+    const auto cropEnd = frame.crop ? frame.crop->end() : GaussianCrop::const_iterator{};
+    auto transformIt =
+        frame.transforms ? frame.transforms->lower_bound(firstId) : GaussianTransforms::const_iterator{};
+    const auto transformEnd =
+        frame.transforms ? frame.transforms->end() : GaussianTransforms::const_iterator{};
+    std::size_t visited = 0;
+    for (std::size_t index = 0; index < source.count();) {
+        if (frame.crop) {
+            if (cropIt == cropEnd || *cropIt >= endId) {
+                break;
+            }
+            index = *cropIt - firstId;
+            ++cropIt;
+        }
+        if (visited++ % 4096 == 0 && stop.stop_requested()) {
             return QStringLiteral("导出已取消");
         }
         const auto id = firstId + index;
-        if (frame.crop && !std::ranges::binary_search(*frame.crop, id)) {
-            continue;
-        }
         const GaussianTransform* edit = nullptr;
         if (frame.transforms) {
-            const auto it = frame.transforms->find(id);
-            if (it != frame.transforms->end()) {
-                edit = &it->second;
+            while (transformIt != transformEnd && transformIt->first < id) {
+                ++transformIt;
+            }
+            if (transformIt != transformEnd && transformIt->first == id) {
+                edit = &transformIt->second;
                 if (edit->visibility == GaussianVisibility::Deleted) {
+                    if (!frame.crop) {
+                        ++index;
+                    }
                     continue;
                 }
             }
@@ -169,6 +187,9 @@ QString appendScene(PlyOutput& output,
         }
         if (!output.append(values)) {
             return output.error();
+        }
+        if (!frame.crop) {
+            ++index;
         }
     }
     return {};

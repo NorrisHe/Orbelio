@@ -15,21 +15,11 @@ std::size_t sourceIndex(const FrameState& frame, const StaticScene& scene, std::
     return sampledGaussian(index, scene.sourceCount(), scene.count());
 }
 
-std::optional<std::array<float, 3>> centerAt(const FrameState& frame,
-                                             const StaticScene& scene,
-                                             std::size_t index) {
+std::optional<std::array<float, 3>> centerAtWithEdit(const FrameState& frame,
+                                                     const StaticScene& scene,
+                                                     std::size_t index,
+                                                     const GaussianTransform* edit) {
     const auto x = index * 3;
-    const auto id = frame.crop || frame.transforms ? sourceIndex(frame, scene, index) : 0;
-    if (frame.crop && !std::ranges::binary_search(*frame.crop, id)) {
-        return {};
-    }
-    const GaussianTransform* edit = nullptr;
-    if (frame.transforms) {
-        const auto it = frame.transforms->find(id);
-        if (it != frame.transforms->end()) {
-            edit = &it->second;
-        }
-    }
     const auto opacity = edit ? edit->opacityLogit(scene.opacityLogits[index]) : scene.opacityLogits[index];
     std::optional<std::array<float, 3>> center;
     if (frame.fdu4d) {
@@ -44,6 +34,32 @@ std::optional<std::array<float, 3>> centerAt(const FrameState& frame,
         return {};
     }
     return center;
+}
+
+std::optional<std::array<float, 3>> centerAt(const FrameState& frame,
+                                             const StaticScene& scene,
+                                             std::size_t index) {
+    const auto id = frame.crop || frame.transforms ? sourceIndex(frame, scene, index) : 0;
+    if (frame.crop && !std::ranges::binary_search(*frame.crop, id)) {
+        return {};
+    }
+    const GaussianTransform* edit = nullptr;
+    if (frame.transforms) {
+        const auto it = frame.transforms->find(id);
+        if (it != frame.transforms->end()) {
+            edit = &it->second;
+        }
+    }
+    return centerAtWithEdit(frame, scene, index, edit);
+}
+
+const GaussianTransform* advanceTransform(GaussianTransforms::const_iterator& it,
+                                          GaussianTransforms::const_iterator end,
+                                          std::size_t id) {
+    while (it != end && it->first < id) {
+        ++it;
+    }
+    return it != end && it->first == id ? &it->second : nullptr;
 }
 
 void extendBounds(std::optional<CenterBounds>& bounds, const std::array<float, 3>& point) {
@@ -94,17 +110,35 @@ SelectionStatus visitProjectedCenters(const FrameState& frame,
     const auto camera = cameraView(frame.camera, frame.width, frame.height);
     const auto [left, right] = std::minmax(rectangle.first[0], rectangle.last[0]);
     const auto [top, bottom] = std::minmax(rectangle.first[1], rectangle.last[1]);
+    auto cropIt = frame.crop ? frame.crop->begin() : GaussianCrop::const_iterator{};
+    const auto cropEnd = frame.crop ? frame.crop->end() : GaussianCrop::const_iterator{};
+    auto transformIt = frame.transforms ? frame.transforms->begin() : GaussianTransforms::const_iterator{};
+    const auto transformEnd =
+        frame.transforms ? frame.transforms->end() : GaussianTransforms::const_iterator{};
     for (std::size_t index = 0; index < scene->count(); ++index) {
         if (index % cancelCheckInterval == 0 && stop.stop_requested()) {
             return SelectionStatus::Cancelled;
         }
-        const auto center = centerAt(frame, *scene, index);
+        const auto id = sourceIndex(frame, *scene, index);
+        if (frame.crop) {
+            while (cropIt != cropEnd && *cropIt < id) {
+                ++cropIt;
+            }
+            if (cropIt == cropEnd) {
+                break;
+            }
+            if (*cropIt != id) {
+                continue;
+            }
+        }
+        const auto* edit = frame.transforms ? advanceTransform(transformIt, transformEnd, id) : nullptr;
+        const auto center = centerAtWithEdit(frame, *scene, index, edit);
         const auto pixel = center ? projectCenter(*center, camera) : std::nullopt;
         if (!pixel || !inViewport(*pixel, frame) ||
             !((*pixel)[0] >= left && (*pixel)[0] <= right && (*pixel)[1] >= top && (*pixel)[1] <= bottom)) {
             continue;
         }
-        if (!hit(sourceIndex(frame, *scene, index), *pixel)) {
+        if (!hit(id, *pixel)) {
             return SelectionStatus::LimitExceeded;
         }
     }
@@ -229,16 +263,35 @@ std::optional<CenterBounds> gaussianVisibleCenterBounds(const FrameState& frame,
         return {};
     }
     std::optional<CenterBounds> bounds;
-    const auto count = frame.crop ? frame.crop->size() : scene->count();
-    for (std::size_t i = 0; i < count; ++i) {
+    auto transformIt = frame.transforms ? frame.transforms->begin() : GaussianTransforms::const_iterator{};
+    const auto transformEnd =
+        frame.transforms ? frame.transforms->end() : GaussianTransforms::const_iterator{};
+    if (frame.crop) {
+        for (std::size_t i = 0; i < frame.crop->size(); ++i) {
+            if (i % cancelCheckInterval == 0 && stop.stop_requested()) {
+                return {};
+            }
+            const auto id = (*frame.crop)[i];
+            const auto index = residentIndex(frame, *scene, id);
+            if (!index) {
+                continue;
+            }
+            const auto* edit = frame.transforms ? advanceTransform(transformIt, transformEnd, id) : nullptr;
+            if (const auto center = centerAtWithEdit(frame, *scene, *index, edit)) {
+                extendBounds(bounds, *center);
+            }
+        }
+        return bounds;
+    }
+    for (std::size_t i = 0; i < scene->count(); ++i) {
         if (i % cancelCheckInterval == 0 && stop.stop_requested()) {
             return {};
         }
-        const auto index = frame.crop ? residentIndex(frame, *scene, (*frame.crop)[i]) : std::optional(i);
-        if (index) {
-            if (const auto center = centerAt(frame, *scene, *index)) {
-                extendBounds(bounds, *center);
-            }
+        const auto* edit = frame.transforms
+                               ? advanceTransform(transformIt, transformEnd, sourceIndex(frame, *scene, i))
+                               : nullptr;
+        if (const auto center = centerAtWithEdit(frame, *scene, i, edit)) {
+            extendBounds(bounds, *center);
         }
     }
     return bounds;

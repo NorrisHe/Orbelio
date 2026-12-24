@@ -96,12 +96,33 @@ SogAsset readEntry(archive* reader, archive_entry* entry, DecodeContext& context
     result.bytes = result.owned->data;
     return result;
 }
+
+void validateArchiveEntries(std::span<const std::byte> data) {
+    std::unique_ptr<archive, ArchiveDeleter> reader(archive_read_new());
+    require(bool(reader), "Cannot initialize SOG ZIP decoder");
+    require(archive_read_support_format_zip_seekable(reader.get()) == ARCHIVE_OK &&
+                archive_read_open_memory(reader.get(), data.data(), data.size()) == ARCHIVE_OK,
+            "Invalid SOG ZIP container");
+    archive_entry* entry = nullptr;
+    std::unordered_set<std::string> names;
+    int status = ARCHIVE_OK;
+    while ((status = archive_read_next_header(reader.get(), &entry)) == ARCHIVE_OK) {
+        const auto* path = archive_entry_pathname_utf8(entry);
+        require(path && localAssetName(path) && names.size() < maxArchiveEntries && names.insert(path).second,
+                "Invalid/duplicate SOG ZIP entry");
+        require(!archive_entry_symlink(entry) && !archive_entry_hardlink(entry) &&
+                    (archive_entry_filetype(entry) == AE_IFREG || archive_entry_filetype(entry) == AE_IFDIR),
+                "SOG ZIP entries must be regular files");
+    }
+    require(status == ARCHIVE_EOF, "Corrupt SOG ZIP container");
+}
 }
 
 SogAssets::SogAssets(std::span<const std::byte> data, DecodeContext& context)
     : data_(data), context_(context), bundled_(data.size() >= 4 && std::memcmp(data.data(), "PK", 2) == 0) {
     if (bundled_) {
         validateZipDirectory(data);
+        validateArchiveEntries(data);
     }
 }
 
@@ -128,22 +149,14 @@ SogAsset SogAssets::fromArchive(std::string_view name) {
     require(archive_read_support_format_zip_seekable(reader.get()) == ARCHIVE_OK &&
                 archive_read_open_memory(reader.get(), data_.data(), data_.size()) == ARCHIVE_OK,
             "Invalid SOG ZIP container");
-    std::optional<SogAsset> result;
     archive_entry* entry = nullptr;
-    std::unordered_set<std::string> names;
     int status = ARCHIVE_OK;
     while ((status = archive_read_next_header(reader.get(), &entry)) == ARCHIVE_OK) {
         const auto* path = archive_entry_pathname_utf8(entry);
-        require(path && localAssetName(path) && names.size() < maxArchiveEntries && names.insert(path).second,
-                "Invalid/duplicate SOG ZIP entry");
-        require(!archive_entry_symlink(entry) && !archive_entry_hardlink(entry) &&
-                    (archive_entry_filetype(entry) == AE_IFREG || archive_entry_filetype(entry) == AE_IFDIR),
-                "SOG ZIP entries must be regular files");
-        if (name == path) {
-            result.emplace(readEntry(reader.get(), entry, context_, name));
+        if (path && name == path) {
+            return readEntry(reader.get(), entry, context_, name);
         }
     }
-    require(status == ARCHIVE_EOF && result.has_value(), "Missing/corrupt SOG ZIP asset");
-    return std::move(*result);
+    throw std::runtime_error("Missing/corrupt SOG ZIP asset");
 }
 }
