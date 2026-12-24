@@ -29,16 +29,21 @@ float evaluateFduGaussian(const Fdu4dScene& source,
                     "FDU Gaussian evaluation buffer mismatch");
     const auto dt = time - source.times[input];
     const auto weight = std::exp(-.5 * dt * dt / source.variances[input]);
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        position[axis] =
+            float(source.spatial.positions[input * 3 + axis] + source.velocities[input * 3 + axis] * dt);
+    }
+    if (weight <= temporalCullWeight) {
+        std::ranges::fill(sh0, 0.f);
+        std::ranges::fill(shRest, 0.f);
+        return culledOpacityLogit;
+    }
     const auto alpha = weight / (1. + std::exp(-double(sourceOpacityLogit)));
     std::copy_n(source.spatial.sh0.begin() + input * 3, 3, sh0.begin());
     if (!shRest.empty()) {
         std::copy_n(source.spatial.shRest.begin() + input * shRest.size(), shRest.size(), shRest.begin());
     }
     applyGaussianShOverrides(harmonics, sh0, shRest);
-    for (std::size_t axis = 0; axis < 3; ++axis) {
-        position[axis] =
-            float(source.spatial.positions[input * 3 + axis] + source.velocities[input * 3 + axis] * dt);
-    }
     for (unsigned band = 0; band < source.temporalDegree; ++band) {
         const auto factor =
             float(std::cos(2 * std::numbers::pi * (band + 1) * dt / (source.endTime - source.startTime)));
@@ -48,7 +53,7 @@ float evaluateFduGaussian(const Fdu4dScene& source,
             value += source.temporalSh[offset + component] * factor;
         }
     }
-    return weight > temporalCullWeight ? detail::logit(float(alpha)) : culledOpacityLogit;
+    return detail::logit(float(alpha));
 }
 
 double FduPageSource::selectionTime(double time) {

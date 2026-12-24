@@ -98,22 +98,37 @@ Texture readTexture(SogAssets& assets,
     return texture;
 }
 
-float lerpMetadata(const Json::Value& attribute, unsigned axis, float fraction, bool means = false) {
-    const auto low = number(attribute["mins"][axis]);
-    auto range = number(attribute["maxs"][axis]) - low;
-    if (means && range == 0) {
-        range = 1;
+template <std::size_t N> std::array<double, N> readBounds(const Json::Value& value) {
+    std::array<double, N> result{};
+    for (std::size_t i = 0; i < N; ++i) {
+        result[i] = number(value[static_cast<Json::ArrayIndex>(i)]);
     }
-    return static_cast<float>(low + range * fraction);
+    return result;
+}
+
+std::array<float, codebookSize> readCodebook(const Json::Value& value) {
+    std::array<float, codebookSize> result{};
+    for (std::size_t i = 0; i < codebookSize; ++i) {
+        result[i] = static_cast<float>(number(value[static_cast<Json::ArrayIndex>(i)]));
+    }
+    return result;
 }
 
 void decodeMeans(SogAssets& assets, DecodeContext& context, const Json::Value& meta, StaticScene& scene) {
+    const auto mins = readBounds<3>(meta["means"]["mins"]);
+    auto ranges = readBounds<3>(meta["means"]["maxs"]);
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        ranges[axis] -= mins[axis];
+        if (ranges[axis] == 0) {
+            ranges[axis] = 1;
+        }
+    }
     const auto low = readTexture(assets, context, meta["means"], 0, scene.count());
     const auto high = readTexture(assets, context, meta["means"], 1, scene.count());
     for (std::size_t i = 0; i < scene.count(); ++i) {
         for (unsigned axis = 0; axis < 3; ++axis) {
             const auto quantized = low.at(i, axis) | (unsigned(high.at(i, axis)) << 8);
-            const auto value = lerpMetadata(meta["means"], axis, quantized / wordMaximum, true);
+            const auto value = static_cast<float>(mins[axis] + ranges[axis] * (quantized / wordMaximum));
             scene.positions[i * 3 + axis] = std::copysign(std::expm1(std::abs(value)), value);
         }
     }
@@ -152,9 +167,28 @@ void decodeScalesAndColor(SogAssets& assets,
     const auto v2 = meta.get("version", 1).asUInt() == 2;
     numericArray(meta["scales"][v2 ? "codebook" : "mins"], v2 ? codebookSize : 3);
     numericArray(meta["sh0"][v2 ? "codebook" : "mins"], v2 ? codebookSize : 4);
-    if (!v2) {
+    std::array<float, codebookSize> scaleCodebook{};
+    std::array<float, codebookSize> colorCodebook{};
+    std::array<double, 3> scaleMins{};
+    std::array<double, 3> scaleRanges{};
+    std::array<double, 4> colorMins{};
+    std::array<double, 4> colorRanges{};
+    if (v2) {
+        scaleCodebook = readCodebook(meta["scales"]["codebook"]);
+        colorCodebook = readCodebook(meta["sh0"]["codebook"]);
+    } else {
         numericArray(meta["scales"]["maxs"], 3);
         numericArray(meta["sh0"]["maxs"], 4);
+        scaleMins = readBounds<3>(meta["scales"]["mins"]);
+        scaleRanges = readBounds<3>(meta["scales"]["maxs"]);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            scaleRanges[axis] -= scaleMins[axis];
+        }
+        colorMins = readBounds<4>(meta["sh0"]["mins"]);
+        colorRanges = readBounds<4>(meta["sh0"]["maxs"]);
+        for (std::size_t axis = 0; axis < 4; ++axis) {
+            colorRanges[axis] -= colorMins[axis];
+        }
     }
     {
         const auto scales = readTexture(assets, context, meta["scales"], 0, scene.count());
@@ -162,8 +196,8 @@ void decodeScalesAndColor(SogAssets& assets,
             for (unsigned axis = 0; axis < 3; ++axis) {
                 const auto code = scales.at(i, axis);
                 scene.logScales[i * 3 + axis] =
-                    v2 ? static_cast<float>(number(meta["scales"]["codebook"][code]))
-                       : lerpMetadata(meta["scales"], axis, code / byteMaximum);
+                    v2 ? scaleCodebook[code]
+                       : static_cast<float>(scaleMins[axis] + scaleRanges[axis] * (code / byteMaximum));
             }
         }
     }
@@ -171,11 +205,14 @@ void decodeScalesAndColor(SogAssets& assets,
     for (std::size_t i = 0; i < scene.count(); ++i) {
         for (unsigned axis = 0; axis < 3; ++axis) {
             const auto code = color.at(i, axis);
-            scene.sh0[i * 3 + axis] = v2 ? static_cast<float>(number(meta["sh0"]["codebook"][code]))
-                                         : lerpMetadata(meta["sh0"], axis, code / byteMaximum);
+            scene.sh0[i * 3 + axis] =
+                v2 ? colorCodebook[code]
+                   : static_cast<float>(colorMins[axis] + colorRanges[axis] * (code / byteMaximum));
         }
-        scene.opacityLogits[i] = v2 ? logit(color.at(i, 3) / byteMaximum)
-                                    : lerpMetadata(meta["sh0"], 3, color.at(i, 3) / byteMaximum);
+        const auto opacityCode = color.at(i, 3);
+        scene.opacityLogits[i] =
+            v2 ? logit(opacityCode / byteMaximum)
+               : static_cast<float>(colorMins[3] + colorRanges[3] * (opacityCode / byteMaximum));
     }
 }
 
@@ -189,11 +226,15 @@ void decodeSh(SogAssets& assets,
     require(centroids.width == paletteColumns * coefficients, "Invalid SOG SH centroid width");
     const auto paletteCount = v2 ? integer(attribute["count"]) : paletteColumns * centroids.height;
     require(paletteCount && paletteCount <= paletteColumns * centroids.height, "Invalid SOG palette size");
+    std::array<float, codebookSize> codebook{};
+    double shMin = 0;
+    double shMax = 0;
     if (v2) {
         numericArray(attribute["codebook"], codebookSize);
+        codebook = readCodebook(attribute["codebook"]);
     } else {
-        number(attribute["mins"]);
-        number(attribute["maxs"]);
+        shMin = number(attribute["mins"]);
+        shMax = number(attribute["maxs"]);
     }
     const auto labels = readTexture(assets, context, attribute, 1, scene.count());
     for (std::size_t i = 0; i < scene.count(); ++i) {
@@ -205,10 +246,8 @@ void decodeSh(SogAssets& assets,
             for (unsigned channel = 0; channel < 3; ++channel) {
                 const auto code = centroids.at(first + coefficient, channel);
                 scene.shRest[(i * coefficients + coefficient) * 3 + channel] =
-                    v2 ? static_cast<float>(number(attribute["codebook"][code]))
-                       : static_cast<float>(std::lerp(number(attribute["mins"]),
-                                                      number(attribute["maxs"]),
-                                                      code / double(byteMaximum)));
+                    v2 ? codebook[code]
+                       : static_cast<float>(std::lerp(shMin, shMax, code / double(byteMaximum)));
             }
         }
     }
