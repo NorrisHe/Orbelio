@@ -107,16 +107,30 @@ void fitRobustBounds(StaticScene& scene, std::size_t count) {
     FramingBounds central{};
     CenterBounds exact{};
     std::vector<float> axis(count);
+    const auto outerLow = count / outlierTrim;
+    const auto outerHigh = count - 1 - outerLow;
+    const auto centralLow = count / centralFramingTrim;
+    const auto centralHigh = count - 1 - centralLow;
     for (int component = 0; component < 3; ++component) {
         for (std::size_t splat = 0; splat < count; ++splat) {
             axis[splat] = scene.positions[3 * splat + component];
         }
-        std::sort(axis.begin(), axis.end());
-        exact.minimum[component] = axis.front();
-        exact.maximum[component] = axis.back();
-        outer.setAxis(component, axis[count / outlierTrim], axis[count - 1 - count / outlierTrim]);
-        central.setAxis(
-            component, axis[count / centralFramingTrim], axis[count - 1 - count / centralFramingTrim]);
+        auto begin = axis.begin();
+        auto end = axis.end();
+        std::nth_element(begin, begin + outerLow, end);
+        exact.minimum[component] = *std::min_element(begin, begin + outerLow + 1);
+        if (outerHigh > outerLow) {
+            std::nth_element(begin + outerLow + 1, begin + outerHigh, end);
+        }
+        exact.maximum[component] = *std::max_element(begin + outerHigh, end);
+        if (centralLow > outerLow && centralLow < outerHigh) {
+            std::nth_element(begin + outerLow + 1, begin + centralLow, begin + outerHigh);
+        }
+        if (centralHigh > centralLow && centralHigh < outerHigh) {
+            std::nth_element(begin + centralLow + 1, begin + centralHigh, begin + outerHigh);
+        }
+        outer.setAxis(component, axis[outerLow], axis[outerHigh]);
+        central.setAxis(component, axis[centralLow], axis[centralHigh]);
     }
     // A separated background shell requires framing the dense detail, rather than the whole environment.
     const auto framing = outer.radius() > backgroundExtentRatio * central.radius()

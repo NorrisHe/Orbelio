@@ -93,7 +93,7 @@ struct BytePool::State {
                 throw std::runtime_error("Not enough available system memory for model input");
             }
         }
-        Slot fresh{std::make_unique<std::byte[]>(capacity), capacity};
+        Slot fresh{std::make_unique_for_overwrite<std::byte[]>(capacity), capacity};
         const std::size_t index = findVacantSlot();
         if (index == slots.size()) {
             slots.push_back(std::move(fresh));
