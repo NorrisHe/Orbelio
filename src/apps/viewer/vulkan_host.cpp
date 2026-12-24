@@ -202,6 +202,7 @@ VulkanHost::~VulkanHost() {
         instance_.resetDeviceFunctions(context_.device);
         vkDestroyDevice(context_.device, nullptr);
     }
+    instance_.clearDebugOutputFilters();
 }
 
 GpuMemorySample VulkanHost::memorySample() const {

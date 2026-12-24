@@ -134,6 +134,9 @@ void GaussianEditor::measureBounds(const Content& content) {
         return;
     }
     desiredBounds_ = content;
+    if (boundsWork_ && boundsInFlight_ && !sameBoundsContent(*boundsInFlight_, content)) {
+        boundsWork_->request_stop();
+    }
     if (!measuredBounds(content) && !boundsWork_ && !boundsTimer_.isActive()) {
         boundsTimer_.start();
     }
@@ -152,6 +155,7 @@ void GaussianEditor::startBoundsMeasurement() {
     state.transforms = layer.transforms;
     state.crop = layer.crop;
     const auto stop = boundsWork_.emplace().get_token();
+    boundsInFlight_ = content;
     const QPointer<GaussianEditor> receiver(this);
     auto* completions = &completions_;
     const bool accepted = worker_.tryPost(
@@ -162,6 +166,7 @@ void GaussianEditor::startBoundsMeasurement() {
                     return;
                 }
                 receiver->boundsWork_.reset();
+                receiver->boundsInFlight_.reset();
                 if (!stop.stop_requested() && receiver->desiredBounds_ &&
                     sameBoundsContent(content, *receiver->desiredBounds_)) {
                     receiver->sceneBounds_ = BoundsMeasurement{content, bounds};
@@ -175,6 +180,7 @@ void GaussianEditor::startBoundsMeasurement() {
         sizeof(state));
     if (!accepted) {
         boundsWork_.reset();
+        boundsInFlight_.reset();
         boundsTimer_.start();
     }
 }
@@ -386,7 +392,9 @@ bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCent
         return false;
     }
     if (aroundCentroid) {
-        const auto center = gaussianSelectionCentroid(frame(), selected_);
+        const auto center = (centroid_ && centroidVersion_ == viewport_.sceneVersion())
+                                ? centroid_
+                                : gaussianSelectionCentroid(frame(), selected_);
         if (!center) {
             return false;
         }
@@ -398,24 +406,33 @@ bool GaussianEditor::transformSelection(GaussianTransform delta, bool aroundCent
 
 std::shared_ptr<const GaussianTransforms> GaussianEditor::transformed(
     const std::shared_ptr<const GaussianTransforms>& before,
-    const GaussianTransform& delta) {
-    return revise(before, selected_, [&delta](auto& edit) {
-        edit.offset = delta.point(edit.offset);
-        if (delta.rotation != GaussianQuaternion{1, 0, 0, 0}) {
-            edit.rotation = multiplyGaussianRotations(delta.rotation, edit.rotation);
-            const auto [w, x, y, z] = edit.rotation;
-            const auto unit = QQuaternion(w, x, y, z).normalized();
-            edit.rotation = {unit.scalar(), unit.x(), unit.y(), unit.z()};
-        }
-        edit.logScale += delta.logScale;
-    });
+    const GaussianTransform& delta,
+    bool* unchanged) {
+    return revise(
+        before,
+        selected_,
+        [&delta](auto& edit) {
+            edit.offset = delta.point(edit.offset);
+            if (delta.rotation != GaussianQuaternion{1, 0, 0, 0}) {
+                edit.rotation = multiplyGaussianRotations(delta.rotation, edit.rotation);
+                const auto [w, x, y, z] = edit.rotation;
+                const auto unit = QQuaternion(w, x, y, z).normalized();
+                edit.rotation = {unit.scalar(), unit.x(), unit.y(), unit.z()};
+            }
+            edit.logScale += delta.logScale;
+        },
+        unchanged);
 }
 
 template <class Mutate>
 std::shared_ptr<const GaussianTransforms> GaussianEditor::revise(
     const std::shared_ptr<const GaussianTransforms>& before,
     std::span<const std::size_t> indices,
-    Mutate mutate) {
+    Mutate mutate,
+    bool* unchanged) {
+    if (unchanged) {
+        *unchanged = false;
+    }
     if (indices.empty()) {
         return {};
     }
@@ -435,6 +452,9 @@ std::shared_ptr<const GaussianTransforms> GaussianEditor::revise(
         }
     }
     if (!anyChanged) {
+        if (unchanged) {
+            *unchanged = true;
+        }
         return {};
     }
     const auto scope = viewport_.editScope();
@@ -595,10 +615,14 @@ void GaussianEditor::updateDrag(QPointF location) {
     if (delta == drag.delta) {
         return;
     }
-    auto next = delta == GaussianTransform{} ? nullptr : transformed(drag.before, delta);
-    if (!delta.valid() || (!next && delta != GaussianTransform{})) {
+    bool unchanged = false;
+    auto next = delta == GaussianTransform{} ? nullptr : transformed(drag.before, delta, &unchanged);
+    if (!delta.valid() || (!next && !unchanged && delta != GaussianTransform{})) {
         cancelDrag();
         return;
+    }
+    if (unchanged) {
+        next = drag.before;
     }
     drag_->delta = delta;
     drag_->after = next;

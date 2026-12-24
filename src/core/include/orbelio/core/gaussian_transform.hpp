@@ -53,7 +53,10 @@ struct GaussianTransform {
     GaussianVisibility visibility = GaussianVisibility::Visible;
     std::shared_ptr<const GaussianShOverrides> harmonics = nullptr;
 
-    bool operator==(const GaussianTransform&) const = default;
+    bool operator==(const GaussianTransform& other) const {
+        return sameGeometry(other) && (harmonics == other.harmonics ||
+                                       (harmonics && other.harmonics && *harmonics == *other.harmonics));
+    }
 
     bool sameGeometry(const GaussianTransform& other) const {
         return offset == other.offset && rotation == other.rotation && logScale == other.logScale &&
