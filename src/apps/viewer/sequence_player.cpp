@@ -80,6 +80,9 @@ void SequencePlayer::clear() {
     loadMetrics_.clear();
     lastCompletedSeek_.clear();
     requestedTime_ = 0;
+    playbackRate_ = 1.0;
+    loopStartTime_.reset();
+    loopEndTime_.reset();
     error_.clear();
     suspended_ = false;
     notifications.unblock();
@@ -108,6 +111,59 @@ void SequencePlayer::setLooping(bool enabled) {
     Q_EMIT changed();
 }
 
+void SequencePlayer::setPlaybackRate(double rate) {
+    if (!std::isfinite(rate) || rate <= 0) {
+        return;
+    }
+    const auto clamped = std::clamp(rate, 0.125, 8.0);
+    if (playbackRate_ == clamped) {
+        return;
+    }
+    playbackRate_ = clamped;
+    Q_EMIT changed();
+}
+
+void SequencePlayer::cyclePlaybackRate() {
+    constexpr std::array<double, 4> presets{0.25, 0.5, 1.0, 2.0};
+    const auto next = std::ranges::find_if(presets, [this](double r) { return r > playbackRate_ + 1e-6; });
+    setPlaybackRate(next == presets.end() ? presets.front() : *next);
+}
+
+bool SequencePlayer::setLoopStart(double seconds) {
+    if (!active() || !std::isfinite(seconds)) {
+        return false;
+    }
+    const auto clamped = std::clamp(seconds, startTime(), endTime());
+    if (loopEndTime_ && clamped >= *loopEndTime_) {
+        loopEndTime_.reset();
+    }
+    loopStartTime_ = clamped;
+    Q_EMIT changed();
+    return true;
+}
+
+bool SequencePlayer::setLoopEnd(double seconds) {
+    if (!active() || !std::isfinite(seconds)) {
+        return false;
+    }
+    const auto clamped = std::clamp(seconds, startTime(), endTime());
+    if (clamped <= loopStartTime()) {
+        return false;
+    }
+    loopEndTime_ = clamped;
+    Q_EMIT changed();
+    return true;
+}
+
+void SequencePlayer::clearLoopRange() {
+    if (!hasLoopRange()) {
+        return;
+    }
+    loopStartTime_.reset();
+    loopEndTime_.reset();
+    Q_EMIT changed();
+}
+
 void SequencePlayer::activateFdu4d(std::shared_ptr<const Fdu4dScene> scene) {
     QSignalBlocker notifications(this);
     clear();
@@ -124,8 +180,8 @@ void SequencePlayer::setPlaying(bool enabled) {
     const bool wasPlaying = playing();
     if (enabled && active() && !suspended_ && error_.isEmpty()) {
         cancelSeek();
-        if (requestedTime_ >= endTime()) {
-            request(startTime());
+        if (requestedTime_ >= loopEndTime() || (hasLoopRange() && requestedTime_ < loopStartTime())) {
+            request(loopStartTime());
         }
         if (active() && !suspended_ && error_.isEmpty()) {
             clock_.start();
@@ -170,14 +226,13 @@ void SequencePlayer::seek(double seconds) {
     }
 }
 
-void SequencePlayer::step(int direction) {
+void SequencePlayer::step(int delta) {
     setPlaying(false);
-    if (!active() || suspended_) {
+    if (!active() || suspended_ || delta == 0) {
         return;
     }
-    const auto index = std::clamp(std::int64_t(desiredIndex_) + (direction < 0 ? -1 : 1),
-                                  std::int64_t(0),
-                                  std::int64_t(frameCount() - 1));
+    const auto index = std::clamp(
+        std::int64_t(desiredIndex_) + std::int64_t(delta), std::int64_t(0), std::int64_t(frameCount() - 1));
     seek(fdu4d_ ? fdu4d_->sampleTime(int(index)) : sequence_->frames[std::size_t(index)].timestampSeconds);
 }
 
@@ -185,8 +240,28 @@ void SequencePlayer::advance(double seconds) {
     if (!playing() || !active() || !std::isfinite(seconds) || seconds < 0) {
         return;
     }
-    request(fdu4d_ ? fdu4d_->advance(requestedTime_, seconds, looping_)
-                   : sequence_->advance(requestedTime_, seconds, looping_));
+    const double scaled = seconds * playbackRate_;
+    const double rangeStart = loopStartTime();
+    const double rangeEnd = loopEndTime();
+    if (hasLoopRange() && rangeEnd > rangeStart) {
+        const double current = std::clamp(requestedTime_, rangeStart, rangeEnd);
+        if (!looping_) {
+            const double next = scaled >= rangeEnd - current ? rangeEnd : current + scaled;
+            request(next);
+            if (requestedTime_ >= rangeEnd) {
+                setPlaying(false);
+            }
+            return;
+        }
+        const double duration = rangeEnd - rangeStart;
+        const double delta = std::fmod(scaled, duration);
+        const double remaining = rangeEnd - current;
+        const double wrapped = delta >= remaining ? rangeStart + (delta - remaining) : current + delta;
+        request(wrapped >= rangeEnd ? rangeStart : wrapped);
+        return;
+    }
+    request(fdu4d_ ? fdu4d_->advance(requestedTime_, scaled, looping_)
+                   : sequence_->advance(requestedTime_, scaled, looping_));
     if (!looping_ && requestedTime_ >= endTime()) {
         setPlaying(false);
     }
@@ -325,11 +400,11 @@ void SequencePlayer::prefetchFduPages() {
     }
     fduPrefetchAttemptedFor_ = fduSelectionTime_;
     auto next = *fduSelectionTime_ + FduPageSource::selectionIntervalSeconds;
-    if (next > endTime()) {
+    if (next > loopEndTime()) {
         if (!looping_) {
             return;
         }
-        next = startTime();
+        next = loopStartTime();
     }
     const auto& source = *fdu4d_->pageSource;
     auto pages = source.pagesAt(next, viewport_.renderSettings().gpuPreviewBytes);
@@ -409,6 +484,11 @@ void SequencePlayer::finishFduRead(std::uint64_t generation, SceneLoadResult res
         Q_EMIT frameRequested();
         return;
     }
+    if (playing() && pending_ && !pending_->visible) {
+        prefetchedFdu_ = std::move(result.fdu4d);
+        dispatch();
+        return;
+    }
     present(desiredIndex_, {}, std::move(result.fdu4d));
 }
 
@@ -420,9 +500,14 @@ void SequencePlayer::prefetchNext() {
         return;
     }
     const auto current = pending_ ? pending_->index : displayedIndex_;
-    const auto next = pending_ ? std::max(current + 1, desiredIndex_) : current + 1;
+    auto next = pending_ ? std::max(current + 1, desiredIndex_) : current + 1;
     if (!pending_ && desiredIndex_ != current) {
         return;
+    }
+    const auto rangeEndIndex =
+        hasLoopRange() ? sequence_->frameAt(loopEndTime()) : sequence_->frames.size() - 1;
+    if (next > rangeEndIndex && looping_) {
+        next = hasLoopRange() ? sequence_->frameAt(loopStartTime()) : 0;
     }
     if (next < sequence_->frames.size() && !cache_.contains(next)) {
         if (sequence_->source) {
@@ -581,7 +666,13 @@ void SequencePlayer::cache(std::size_t index, std::shared_ptr<const StaticScene>
     }
     const auto bytes = scene->memory.bytes();
     const auto limit = loader_.limits().sequenceCacheBytes;
+    if (bytes > limit) {
+        return;
+    }
     while (!cache_.empty() && cacheBytes_ > limit - bytes) {
+        if (evictOldestUnused()) {
+            continue;
+        }
         const auto oldest =
             std::min_element(cache_.begin(), cache_.end(), [](const auto& first, const auto& second) {
                 return first.second.used < second.second.used;
@@ -665,9 +756,7 @@ void SequencePlayer::fail(QString error) {
     timer_.stop();
     error_ = std::move(error);
     desiredIndex_ = displayedIndex_;
-    if (fdu4d_) {
-        requestedTime_ = displayedTime_;
-    }
+    requestedTime_ = frameTime();
     Q_EMIT changed();
 }
 

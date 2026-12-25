@@ -17,6 +17,10 @@ class SequencePlayer final : public QObject {
     Q_PROPERTY(bool active READ active NOTIFY changed)
     Q_PROPERTY(bool playing READ playing WRITE setPlaying NOTIFY changed)
     Q_PROPERTY(bool looping READ looping WRITE setLooping NOTIFY changed)
+    Q_PROPERTY(double playbackRate READ playbackRate WRITE setPlaybackRate NOTIFY changed)
+    Q_PROPERTY(bool hasLoopRange READ hasLoopRange NOTIFY changed)
+    Q_PROPERTY(double loopStartTime READ loopStartTime NOTIFY changed)
+    Q_PROPERTY(double loopEndTime READ loopEndTime NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(double requestedTime READ requestedTime NOTIFY changed)
     Q_PROPERTY(double frameTime READ frameTime NOTIFY changed)
@@ -42,6 +46,14 @@ public:
     bool playing() const { return timer_.isActive(); }
 
     bool looping() const { return looping_; }
+
+    double playbackRate() const { return playbackRate_; }
+
+    bool hasLoopRange() const { return loopStartTime_.has_value() || loopEndTime_.has_value(); }
+
+    double loopStartTime() const { return loopStartTime_.value_or(startTime()); }
+
+    double loopEndTime() const { return loopEndTime_.value_or(endTime()); }
 
     bool busy() const {
         if (fdu4d_) {
@@ -105,10 +117,15 @@ public:
     void clear();
     void setPlaying(bool enabled);
     void setLooping(bool enabled);
+    void setPlaybackRate(double rate);
+    Q_INVOKABLE void cyclePlaybackRate();
+    Q_INVOKABLE bool setLoopStart(double seconds);
+    Q_INVOKABLE bool setLoopEnd(double seconds);
+    Q_INVOKABLE void clearLoopRange();
     void previewBudgetChanged();
     void trimCache(std::size_t bytes);
     Q_INVOKABLE void seek(double seconds);
-    Q_INVOKABLE void step(int direction);
+    Q_INVOKABLE void step(int delta);
     void advance(double seconds);
     FrameAcceptance acceptFrame(const FrameStats& frame, const QString& error);
 Q_SIGNALS:
@@ -205,6 +222,9 @@ private:
     std::optional<PendingRead> read_;
     bool suspended_ = false;
     bool looping_ = false;
+    double playbackRate_ = 1.0;
+    std::optional<double> loopStartTime_;
+    std::optional<double> loopEndTime_;
     QString error_;
     QTimer timer_;
     QElapsedTimer clock_;

@@ -17,7 +17,13 @@ Popup {
     focus: true
     padding: 24
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    onOpened: editor.clearMovement()
+    onOpened: {
+        editor.clearMovement()
+        if (formatIndex === 2 && !(appModel.gaussianEditor != null && appModel.hasScene && !appModel.loading &&
+                                   !appModel.gaussianEditor.exporting && !appModel.gaussianEditor.dragging)) {
+            formatIndex = 0
+        }
+    }
     background: Rectangle { color: "#f5111820"; border.color: "#30a1b4c6"; radius: 5 }
     Overlay.modal: Rectangle { color: "#7a000000" }
     ColumnLayout {
@@ -50,7 +56,7 @@ Popup {
                 glyph: modelData.glyph
                 outlined: true; selected: dialog.formatIndex === index
                 Accessible.name: modelData.label
-                enabled: index !== 2 || (appModel.gaussianEditor != null && appModel.loadState === "Ready" &&
+                enabled: index !== 2 || (appModel.gaussianEditor != null && appModel.hasScene && !appModel.loading &&
                                           !appModel.gaussianEditor.exporting && !appModel.gaussianEditor.dragging)
                 onClicked: dialog.formatIndex = index
             }
@@ -62,7 +68,7 @@ Popup {
                 objectName: "saveExportButton"
                 text: "保存…"; primary: true
                 enabled: appModel.hasScene && !cameraTools.busy && !appModel.timeline.busy
-                         && (dialog.formatIndex !== 2 || (appModel.loadState === "Ready" &&
+                         && (dialog.formatIndex !== 2 || (!appModel.loading &&
                              !(appModel.gaussianEditor?.exporting ?? true) &&
                              !(appModel.gaussianEditor?.dragging ?? true)))
                 onClicked: {

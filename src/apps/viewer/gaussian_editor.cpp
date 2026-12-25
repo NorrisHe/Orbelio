@@ -317,6 +317,91 @@ bool GaussianEditor::hideSelection() { return suppressSelection(GaussianVisibili
 
 bool GaussianEditor::deleteSelection() { return suppressSelection(GaussianVisibility::Deleted); }
 
+bool GaussianEditor::invertSelection() {
+    if (drag_ || busy() || !viewport_.hasScene()) {
+        return false;
+    }
+    const auto state = frame();
+    const auto* spatial = state.fdu4d ? &state.fdu4d->spatial : state.scene.get();
+    if (!spatial) {
+        return false;
+    }
+    const auto scope = viewport_.editScope();
+    const auto edits = viewport_.edits(scope);
+    std::vector<std::size_t> inverted;
+    const auto total = spatial->count();
+    inverted.reserve(std::min(total, gaussianEditPointLimit));
+    const auto& crop = edits.crop;
+    const auto& transforms = edits.transforms;
+    const bool sequentialIds = !(state.fdu4d && state.fdu4d->pageSource);
+    std::size_t selIdx = 0;
+    std::size_t cropIdx = 0;
+    auto transformIt = transforms ? transforms->begin() : GaussianTransforms::const_iterator{};
+    const auto transformEnd = transforms ? transforms->end() : GaussianTransforms::const_iterator{};
+    for (std::size_t i = 0; i < total; ++i) {
+        std::size_t id = 0;
+        if (!sequentialIds) {
+            constexpr auto capacity = FduPageSource::pageGaussians;
+            id = state.fdu4d->sourcePages[i / capacity] * capacity + i % capacity;
+        } else {
+            id = sampledGaussian(i, spatial->sourceCount(), total);
+        }
+        if (sequentialIds) {
+            while (selIdx < selected_.size() && selected_[selIdx] < id) {
+                ++selIdx;
+            }
+            if (selIdx < selected_.size() && selected_[selIdx] == id) {
+                continue;
+            }
+            if (crop) {
+                while (cropIdx < crop->size() && (*crop)[cropIdx] < id) {
+                    ++cropIdx;
+                }
+                if (cropIdx >= crop->size() || (*crop)[cropIdx] != id) {
+                    continue;
+                }
+            }
+            if (transforms) {
+                while (transformIt != transformEnd && transformIt->first < id) {
+                    ++transformIt;
+                }
+                if (transformIt != transformEnd && transformIt->first == id &&
+                    transformIt->second.visibility != GaussianVisibility::Visible) {
+                    continue;
+                }
+            }
+        } else {
+            if (std::ranges::binary_search(selected_, id)) {
+                continue;
+            }
+            if (crop && !std::ranges::binary_search(*crop, id)) {
+                continue;
+            }
+            if (transforms) {
+                if (const auto found = transforms->find(id);
+                    found != transformEnd && found->second.visibility != GaussianVisibility::Visible) {
+                    continue;
+                }
+            }
+        }
+        if (inverted.size() >= gaussianEditPointLimit) {
+            error_ = QStringLiteral("反选结果超出选区上限");
+            Q_EMIT changed();
+            return false;
+        }
+        inverted.push_back(id);
+    }
+    std::ranges::sort(inverted);
+    inverted.erase(std::ranges::unique(inverted).begin(), inverted.end());
+    selected_ = std::move(inverted);
+    selectionScope_ = scope;
+    error_.clear();
+    updateCentroid();
+    updateMarkers();
+    Q_EMIT changed();
+    return true;
+}
+
 bool GaussianEditor::suppressSelection(GaussianVisibility visibility) {
     if (drag_ || !selectionIsCurrent()) {
         return false;
@@ -367,6 +452,13 @@ bool GaussianEditor::cropToSelection() {
         std::ranges::set_intersection(*before.crop, selected_, std::back_inserter(*keep));
     } else {
         *keep = selected_;
+    }
+    if (before.transforms) {
+        std::erase_if(*keep, [&](std::size_t id) {
+            const auto found = before.transforms->find(id);
+            return found != before.transforms->end() &&
+                   found->second.visibility != GaussianVisibility::Visible;
+        });
     }
     if (keep->empty() || (before.crop && *before.crop == *keep)) {
         return false;
@@ -522,11 +614,14 @@ void GaussianEditor::undo() {
     if (undo_.empty()) {
         return;
     }
-    const auto& change = undo_.back();
-    viewport_.setEdits(change.scope, change.before);
+    const auto scope = undo_.back().scope;
+    viewport_.setEdits(scope, undo_.back().before);
     redo_.push_back(std::move(undo_.back()));
     undo_.pop_back();
     publish();
+    if (scope && scope != viewport_.editScope()) {
+        Q_EMIT editScopeActivated(*scope);
+    }
 }
 
 void GaussianEditor::redo() {
@@ -534,11 +629,14 @@ void GaussianEditor::redo() {
     if (redo_.empty()) {
         return;
     }
-    const auto& change = redo_.back();
-    viewport_.setEdits(change.scope, change.after);
+    const auto scope = redo_.back().scope;
+    viewport_.setEdits(scope, redo_.back().after);
     undo_.push_back(std::move(redo_.back()));
     redo_.pop_back();
     publish();
+    if (scope && scope != viewport_.editScope()) {
+        Q_EMIT editScopeActivated(*scope);
+    }
 }
 
 bool GaussianEditor::beginDrag(int kind, QPointF location) {

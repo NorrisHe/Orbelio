@@ -64,6 +64,7 @@ public:
 
     Q_INVOKABLE void select(QPointF first, QPointF last, int change, double clickRadius);
     Q_INVOKABLE void clear();
+    Q_INVOKABLE bool invertSelection();
     Q_INVOKABLE bool translate(double x, double y, double z);
     Q_INVOKABLE bool rotate(double x, double y, double z);
     Q_INVOKABLE bool scale(double factor);
@@ -101,6 +102,7 @@ Q_SIGNALS:
     void renderRequested();
     void boundsChanged();
     void exportChanged();
+    void editScopeActivated(double timestamp);
 
 private:
     void finish(std::uint64_t request,

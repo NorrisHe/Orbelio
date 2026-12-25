@@ -23,7 +23,9 @@ AppModel::AppModel(SceneLoader& sceneLoader, ViewportState& viewport, BytePool& 
       sequencePlayer_(sceneLoader, viewport, this) {
     connect(&sequencePlayer_, &SequencePlayer::frameRequested, this, &AppModel::frameRequested);
     connect(&sequencePlayer_, &SequencePlayer::frameRequested, this, &AppModel::changed);
-    connect(this, &AppModel::changed, this, &AppModel::inspectorChanged);
+    connect(this, &AppModel::sceneChanged, this, &AppModel::inspectorChanged);
+    connect(this, &AppModel::sceneCommitted, this, &AppModel::inspectorChanged);
+    connect(this, &AppModel::renderSettingsChanged, this, &AppModel::inspectorChanged);
 }
 
 AppModel::~AppModel() {
@@ -34,7 +36,12 @@ AppModel::~AppModel() {
 
 void AppModel::installGaussianEditor(IExecutor& worker, IExecutor& completions) {
     gaussianEditor_ = std::make_unique<GaussianEditor>(viewport_, worker, completions);
-    connect(this, &AppModel::sceneChanged, gaussianEditor_.get(), &GaussianEditor::reset);
+    connect(this, &AppModel::sceneCommitted, gaussianEditor_.get(), &GaussianEditor::reset);
+    connect(gaussianEditor_.get(), &GaussianEditor::editScopeActivated, this, [this](double timestamp) {
+        if (sequencePlayer_.active()) {
+            sequencePlayer_.seek(timestamp);
+        }
+    });
     connect(gaussianEditor_.get(), &GaussianEditor::boundsChanged, this, &AppModel::inspectorChanged);
     connect(gaussianEditor_.get(), &GaussianEditor::renderRequested, this, &AppModel::frameRequested);
     connect(gaussianEditor_.get(), &GaussianEditor::renderRequested, this, [this] {
@@ -49,8 +56,23 @@ bool AppModel::gaussianEditsDirty() const {
            (!current || !savedGaussianEdits_ || *current != *savedGaussianEdits_);
 }
 
+bool AppModel::canSaveGaussianEdits() const {
+    return !deviceLost_ && !isLoading() && viewport_.hasScene() && !modelPath_.isEmpty() &&
+           !modelPath_.startsWith(":/");
+}
+
+void AppModel::dismissError() {
+    if (loadState_ != LoadState::Error || deviceLost_) {
+        return;
+    }
+    loadState_ = viewport_.hasScene() ? LoadState::Ready : LoadState::Empty;
+    ioStatus_ = viewport_.hasScene() ? QString("Loaded %1 Gaussians").arg(viewport_.gaussianCount())
+                                     : QStringLiteral("No model loaded");
+    Q_EMIT changed();
+}
+
 bool AppModel::saveGaussianEditDocument() {
-    if (loadState_ != LoadState::Ready || !gaussianEditsDirty()) {
+    if (!canSaveGaussianEdits() || !gaussianEditsDirty()) {
         return false;
     }
     const auto current = viewport_.content().edits;
@@ -66,8 +88,8 @@ bool AppModel::saveGaussianEditDocument() {
 }
 
 bool AppModel::exportGaussianPly(const QUrl& destination) {
-    if (!gaussianEditor_ || gaussianEditor_->exporting() || gaussianEditor_->dragging() ||
-        loadState_ != LoadState::Ready || sequencePlayer_.playing() || sequencePlayer_.busy() ||
+    if (!gaussianEditor_ || gaussianEditor_->exporting() || gaussianEditor_->dragging() || deviceLost_ ||
+        isLoading() || !viewport_.hasScene() || sequencePlayer_.playing() || sequencePlayer_.busy() ||
         !destination.isLocalFile()) {
         return false;
     }
@@ -380,8 +402,7 @@ void AppModel::applyOpeningCamera(const SceneLoadResult& result) {
 }
 
 bool AppModel::updateOpeningCamera(const std::optional<CameraState>& camera) {
-    if (loadState_ != LoadState::Ready || !viewport_.hasScene() ||
-        !setSavedOpeningCamera(modelPath_, camera)) {
+    if (deviceLost_ || isLoading() || !viewport_.hasScene() || !setSavedOpeningCamera(modelPath_, camera)) {
         return false;
     }
     hasSavedOpeningCamera_ = camera.has_value();
@@ -482,6 +503,7 @@ void AppModel::unloadModel() {
     performance_.clear();
     lastUiRefresh_ = {};
     Q_EMIT sceneChanged();
+    Q_EMIT sceneCommitted();
     Q_EMIT changed();
 }
 
@@ -528,6 +550,7 @@ bool AppModel::finishSceneUpload(const FrameStats& frame) {
     } else {
         sequencePlayer_.activate(std::move(pendingSequence_), viewport_.content().scene);
     }
+    Q_EMIT sceneCommitted();
     Q_EMIT renderSettingsChanged();
     Q_EMIT frameRequested();
     return true;
@@ -685,7 +708,7 @@ void AppModel::acceptFrame(const FrameReport& report, const QString& error) {
     const bool sceneBecameReady = finishSceneUpload(frame);
     if (gaussianEditor_) {
         gaussianEditor_->observeFrame(frame);
-        if (loadState_ == LoadState::Ready && !previousScene_) {
+        if (!isLoading() && viewport_.hasScene() && !previousScene_) {
             gaussianEditor_->measureBounds(sequencePlayer_.confirmedContent());
         }
     }

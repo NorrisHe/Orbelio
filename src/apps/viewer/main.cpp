@@ -359,7 +359,7 @@ int runViewer(QGuiApplication& app, Options options) {
             (QCoreApplication::applicationDirPath() + "/shaders").toStdString()));
     cameraTools = std::make_unique<orbelio::CameraTools>(viewport, *bridge, ioExecutor, completions);
     QObject::connect(
-        &model, &orbelio::AppModel::sceneChanged, cameraTools.get(), &orbelio::CameraTools::sceneChanged);
+        &model, &orbelio::AppModel::sceneCommitted, cameraTools.get(), &orbelio::CameraTools::sceneChanged);
     connectViewport(model, *bridge);
     std::unique_ptr<orbelio::ControlServer> inspection;
     if (options.localInspection || options.localCameraControl || options.localViewportControl ||

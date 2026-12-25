@@ -1,4 +1,6 @@
 #include "viewport_bridge.hpp"
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <utility>
 
@@ -71,5 +73,29 @@ void ViewportBridge::restoreCamera(const CameraState& camera) {
 void ViewportBridge::refreshCamera() {
     Q_EMIT cameraModeChanged();
     requestFrame();
+}
+
+bool ViewportBridge::focusBounds(double minX,
+                                 double minY,
+                                 double minZ,
+                                 double maxX,
+                                 double maxY,
+                                 double maxZ) {
+    if (!state_.hasScene() || !std::isfinite(minX) || !std::isfinite(minY) || !std::isfinite(minZ) ||
+        !std::isfinite(maxX) || !std::isfinite(maxY) || !std::isfinite(maxZ) || minX > maxX || minY > maxY ||
+        minZ > maxZ) {
+        return false;
+    }
+    const std::array<float, 3> center{
+        float((minX + maxX) * 0.5), float((minY + maxY) * 0.5), float((minZ + maxZ) * 0.5)};
+    const double dx = maxX - minX;
+    const double dy = maxY - minY;
+    const double dz = maxZ - minZ;
+    const float radius = std::max(0.01f, float(0.5 * std::sqrt(dx * dx + dy * dy + dz * dz)));
+    auto camera = state_.camera();
+    camera.fit(center, radius);
+    state_.setCamera(camera);
+    refreshCamera();
+    return true;
 }
 }

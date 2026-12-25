@@ -214,6 +214,33 @@ void exportCameraRequiresReadyViewport() {
                 !QFileInfo::exists(path.toLocalFile()),
             "Camera export accepted an uninitialized 0x0 viewport");
 }
+
+void bookmarkRenameUpdateAndFocusBounds() {
+    Fixture fixture;
+    fixture.tools->saveBookmark();
+    require(fixture.tools->renameBookmark(0, "Hero Angle") &&
+                fixture.tools->bookmarks().first() == "Hero Angle",
+            "Bookmark rename failed");
+    require(!fixture.tools->renameBookmark(0, "   "), "Blank bookmark name was accepted");
+
+    auto moved = fixture.state.camera();
+    moved.yawDegrees += 45.f;
+    fixture.state.setCamera(moved);
+    require(fixture.tools->updateBookmark(0), "Bookmark update failed");
+    fixture.bridge.resetCamera();
+    fixture.tools->restoreBookmark(0);
+    require(std::abs(fixture.state.camera().yawDegrees - moved.yawDegrees) < 1e-3f,
+            "Updated bookmark did not restore new camera pose");
+
+    require(fixture.bridge.focusBounds(-1.0, -2.0, -3.0, 3.0, 2.0, 1.0),
+            "ViewportBridge::focusBounds failed on valid bounds");
+    const auto target = fixture.state.camera().target;
+    require(std::abs(target[0] - 1.f) < 1e-4f && std::abs(target[1] - 0.f) < 1e-4f &&
+                std::abs(target[2] + 1.f) < 1e-4f,
+            "ViewportBridge::focusBounds did not center camera on bounds");
+    require(!fixture.bridge.focusBounds(2.0, 0.0, 0.0, 1.0, 1.0, 1.0),
+            "ViewportBridge::focusBounds accepted inverted bounds");
+}
 }
 
 int main(int argc, char** argv) {
@@ -226,6 +253,7 @@ int main(int argc, char** argv) {
         rejectedWritesAndSceneChangesRecover();
         destroyedReceiverDropsCompletion();
         exportCameraRequiresReadyViewport();
+        bookmarkRenameUpdateAndFocusBounds();
         std::cout << "Camera bookmarks, deferred output, backpressure and receiver lifetime: PASS\n";
         return 0;
     } catch (const std::exception& error) {

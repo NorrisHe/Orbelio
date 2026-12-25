@@ -36,6 +36,7 @@ class AppModel final : public QObject {
     Q_PROPERTY(QObject* timeline READ timeline CONSTANT)
     Q_PROPERTY(orbelio::GaussianEditor* gaussianEditor READ gaussianEditor CONSTANT)
     Q_PROPERTY(bool gaussianEditsDirty READ gaussianEditsDirty NOTIFY changed)
+    Q_PROPERTY(bool canSaveGaussianEdits READ canSaveGaussianEdits NOTIFY changed)
     Q_PROPERTY(QString gaussianEditStatus READ gaussianEditStatus NOTIFY changed)
     Q_PROPERTY(int maxGaussians READ maxGaussians WRITE setMaxGaussians NOTIFY renderSettingsChanged)
     Q_PROPERTY(int uploadGaussiansPerFrame READ uploadGaussiansPerFrame WRITE setUploadGaussiansPerFrame
@@ -109,11 +110,13 @@ public:
     bool cancelModelLoad(std::uint64_t generation);
     Q_INVOKABLE void openFiles(const QList<QUrl>& urls);
     Q_INVOKABLE void unloadModel();
+    Q_INVOKABLE void dismissError();
     Q_INVOKABLE bool saveOpeningCamera();
     Q_INVOKABLE bool clearOpeningCamera();
     Q_INVOKABLE bool saveGaussianEditDocument();
     Q_INVOKABLE bool exportGaussianPly(const QUrl& destination);
     bool gaussianEditsDirty() const;
+    bool canSaveGaussianEdits() const;
 
     QString gaussianEditStatus() const { return gaussianEditStatus_; }
 
@@ -121,6 +124,7 @@ public:
 Q_SIGNALS:
     void sceneLoaded(double ioMilliseconds);
     void sceneChanged();
+    void sceneCommitted();
     void inspectorChanged();
     void changed();
     void frameRequested();
