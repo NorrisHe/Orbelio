@@ -25,6 +25,9 @@ public:
                       bool diagnostics);
     void recordTelemetry(VkCommandBuffer command);
     void readTelemetry(bool diagnostics);
+
+    void clearDiagnostics() { diagnostics_.reset(); }
+
     void fillStats(BackendStats& stats) const;
     std::size_t workspaceBytes() const;
 
@@ -86,6 +89,8 @@ private:
     NativeBuffer total_;
     NativeBuffer orders_;
     NativeBuffer tiles_;
+    const NativeBuffer* sortedOrders_ = &orders_;
+    const NativeBuffer* sortedTiles_ = &tiles_;
     NativeBuffer ranges_;
     NativeBuffer control_;
     NativeBuffer readback_;

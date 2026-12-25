@@ -21,6 +21,11 @@ struct NativeVisibilityControl {
 static_assert(sizeof(NativeVisibilityControl) == 48);
 enum class NativeSortMode { FixedCount, GpuCount, VisibleDepths };
 
+struct NativeSortOutput {
+    const NativeBuffer* keys = nullptr;
+    const NativeBuffer* values = nullptr;
+};
+
 // Records a stable uint32 key/value sort; borrows the renderer's Device and allocator.
 class NativeRadixSort {
 public:
@@ -43,9 +48,23 @@ public:
                 const NativeBuffer& values,
                 const NativeBuffer* control = nullptr,
                 std::uint32_t keyBits = 32);
+    // Avoids dummy even-parity copy passes by returning whichever ping-pong buffer holds the sorted result.
+    NativeSortOutput recordToOutput(VkCommandBuffer command,
+                                    std::uint32_t count,
+                                    const NativeBuffer& keys,
+                                    const NativeBuffer& values,
+                                    const NativeBuffer* control = nullptr,
+                                    std::uint32_t keyBits = 32);
     std::size_t bytes() const;
 
 private:
+    NativeSortOutput recordPasses(VkCommandBuffer command,
+                                  std::uint32_t count,
+                                  const NativeBuffer& keys,
+                                  const NativeBuffer& values,
+                                  const NativeBuffer* control,
+                                  std::uint32_t keyBits,
+                                  bool forceEvenPasses);
     void createPipelines(std::string_view directory);
     void createVisiblePass(std::string_view directory);
     void destroy() noexcept;

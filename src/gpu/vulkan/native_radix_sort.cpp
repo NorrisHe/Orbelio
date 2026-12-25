@@ -156,6 +156,25 @@ void NativeRadixSort::record(VkCommandBuffer command,
                              const NativeBuffer& values,
                              const NativeBuffer* control,
                              std::uint32_t keyBits) {
+    (void)recordPasses(command, count, keys, values, control, keyBits, true);
+}
+
+NativeSortOutput NativeRadixSort::recordToOutput(VkCommandBuffer command,
+                                                 std::uint32_t count,
+                                                 const NativeBuffer& keys,
+                                                 const NativeBuffer& values,
+                                                 const NativeBuffer* control,
+                                                 std::uint32_t keyBits) {
+    return recordPasses(command, count, keys, values, control, keyBits, false);
+}
+
+NativeSortOutput NativeRadixSort::recordPasses(VkCommandBuffer command,
+                                               std::uint32_t count,
+                                               const NativeBuffer& keys,
+                                               const NativeBuffer& values,
+                                               const NativeBuffer* control,
+                                               std::uint32_t keyBits,
+                                               bool forceEvenPasses) {
     if (!keyBits || keyBits > 32) {
         throw std::invalid_argument("Unsupported radix key width");
     }
@@ -163,7 +182,7 @@ void NativeRadixSort::record(VkCommandBuffer command,
         throw std::invalid_argument("Sort count source does not match its pipeline");
     }
     if (mode_ == NativeSortMode::FixedCount && count < 2) {
-        return;
+        return {&keys, &values};
     }
     const auto groups = (count + groupSize - 1) / groupSize;
     Parameters parameters{count, groups, (groups + groupSize - 1) / groupSize, 0, radix};
@@ -175,9 +194,9 @@ void NativeRadixSort::record(VkCommandBuffer command,
     const auto& prefix = buffers_[3];
     const auto& totals = buffers_[4];
     const auto& offsets = buffers_[5];
-    // An even number of passes leaves the result in the caller's buffers, including narrow keys.
-    const auto roundedBits = (keyBits + 15) / 16 * 16;
-    for (parameters.shift = 0; parameters.shift < roundedBits; parameters.shift += passBits) {
+    const auto passLimit =
+        forceEvenPasses ? ((keyBits + 15) / 16 * 16) : ((keyBits + passBits - 1) / passBits * passBits);
+    for (parameters.shift = 0; parameters.shift < passLimit; parameters.shift += passBits) {
         const auto remaining = keyBits > parameters.shift ? keyBits - parameters.shift : 0u;
         parameters.activeRadix = 1u << std::min(passBits, remaining);
         // Filtering the first stable radix pass compacts without another full-size scatter buffer.
@@ -220,5 +239,6 @@ void NativeRadixSort::record(VkCommandBuffer command,
         std::swap(inputKeys, outputKeys);
         std::swap(inputValues, outputValues);
     }
+    return {inputKeys, inputValues};
 }
 }

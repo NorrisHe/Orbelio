@@ -172,8 +172,11 @@ NativeProjection::ProjectParameters NativeProjection::parameters(const FrameStat
     std::copy(camera.eye.begin(), camera.eye.end(), result.eye.begin());
     const auto& settings = frame.renderSettings;
     const bool scale = settings.attributeView == AttributeView::Scale;
-    result.right[3] = scale ? std::log(settings.attributeMinimum) : settings.attributeMinimum;
-    result.down[3] = scale ? std::log(settings.attributeMaximum) : settings.attributeMaximum;
+    constexpr float minimumPositiveScale = 1e-30f;
+    result.right[3] = scale ? std::log(std::max(settings.attributeMinimum, minimumPositiveScale))
+                            : settings.attributeMinimum;
+    result.down[3] = scale ? std::log(std::max(settings.attributeMaximum, minimumPositiveScale))
+                           : settings.attributeMaximum;
     result.viewport = {float(frame.width), float(frame.height), camera.focalPixels, 0};
     if (temporal.active()) {
         result.forward[3] = float(temporal.time);

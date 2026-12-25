@@ -18,7 +18,7 @@ constexpr VkDeviceSize emitDispatchOffset = 24 * sizeof(std::uint32_t);
 constexpr std::uint32_t gpuSourceCountOption = 1;
 constexpr std::uint32_t binningScaleShift = 2;
 constexpr std::uint32_t scanLevelShift = 4;
-constexpr std::uint32_t maximumSourceCount = groupSize * groupSize * groupSize;
+constexpr std::uint32_t maximumSourceCount = 65535u * groupSize;
 constexpr VkDeviceSize rasterDispatchOffset = 13 * sizeof(std::uint32_t);
 constexpr std::uint32_t reservedCountWord = 12;
 constexpr std::uint32_t overflowFlag = 1;
@@ -173,7 +173,7 @@ void NativeTileRaster::createRasterPipelines(std::string_view directory, bool wi
 
 void NativeTileRaster::reserve(const FrameState& frame, std::size_t maximumCount, bool withNormals) {
     if (maximumCount > maximumSourceCount) {
-        throw std::invalid_argument("Tile scan supports at most 16777216 Gaussians");
+        throw std::invalid_argument("Tile scan supports at most 16776960 Gaussians");
     }
     const auto binWidth = frame.renderSettings.tileBinningWidth;
     if (binWidth != tileWidth && binWidth != 2 * tileWidth && binWidth != 4 * tileWidth) {
@@ -305,15 +305,18 @@ void NativeTileRaster::recordBinning(VkCommandBuffer command,
     // Prefix emission preserves global depth order; the only remaining sort is stable tile grouping.
     const auto binWidth = frame.renderSettings.tileBinningWidth;
     const auto tileCount = std::uint64_t(settings.columns) * ((frame.height + binWidth - 1) / binWidth);
-    sorter_.record(command,
-                   capacity_,
-                   tiles_,
-                   orders_,
-                   &control_,
-                   std::max(1u, static_cast<std::uint32_t>(std::bit_width(tileCount - 1))));
+    const auto sorted =
+        sorter_.recordToOutput(command,
+                               capacity_,
+                               tiles_,
+                               orders_,
+                               &control_,
+                               std::max(1u, static_cast<std::uint32_t>(std::bit_width(tileCount - 1))));
+    sortedTiles_ = sorted.keys;
+    sortedOrders_ = sorted.values;
     stampTile(command, queries, 3);
     bindNativeBuffers(
-        command, rangesPipeline_, VK_PIPELINE_BIND_POINT_COMPUTE, {&tiles_, &ranges_, &control_});
+        command, rangesPipeline_, VK_PIPELINE_BIND_POINT_COMPUTE, {sortedTiles_, &ranges_, &control_});
     vkCmdPushConstants(
         command, rangesPipeline_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(settings), &settings);
     vkCmdDispatchIndirect(command, control_.handle, offsetof(NativeSortControl, histogramDispatch));
@@ -373,7 +376,7 @@ void NativeTileRaster::bindRaster(VkCommandBuffer command,
                                   const NativePipeline& pipeline,
                                   bool diagnostics) {
     const bool withNormals = targets.hasNormals();
-    const std::array<const NativeBuffer*, 9> buffers{&orders_,
+    const std::array<const NativeBuffer*, 9> buffers{sortedOrders_,
                                                      &input.indices,
                                                      &input.keys,
                                                      &ranges_,
@@ -463,8 +466,8 @@ void NativeTileRaster::recordFallbackDraw(VkCommandBuffer command) const {
 
 void NativeTileRaster::recordTelemetry(VkCommandBuffer command) {
     nativeMemoryBarrier(command,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        VK_ACCESS_SHADER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
                         VK_PIPELINE_STAGE_TRANSFER_BIT,
                         VK_ACCESS_TRANSFER_READ_BIT);
     const VkBufferCopy copy{0, 0, controlBytes};

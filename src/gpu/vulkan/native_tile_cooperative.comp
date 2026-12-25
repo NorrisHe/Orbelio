@@ -41,22 +41,35 @@ void main() {
     uint lane=gl_LocalInvocationIndex;
     ProjectedSplat splat=p.projected.values[task.y];
     uint count=0;
+#ifdef COOPERATIVE_EMIT
+    uint hitMask[4]=uint[4](0u,0u,0u,0u);
+    uint iter=0;
+    for (uint i=lane; i<area; i+=tileGroupSize, ++iter) {
+        uvec2 tile=rectangle.xy+uvec2(i%span.x,i/span.x);
+        if (intersectsTile(tile,splat)) {
+            ++count;
+            if (iter<128u) hitMask[iter>>5u]|=1u<<(iter&31u);
+        }
+    }
+    scanCounts(count);
+    uint begin=offsets[task.x]+groupOffsets[task.x/256]+chunkOffsets[task.x/65536];
+    begin+=lane==0 ? 0 : prefix[lane-1];
+    // Every lane owns a disjoint slice inside this Gaussian's globally ordered range.
+    iter=0;
+    for (uint i=lane; i<area; i+=tileGroupSize, ++iter) {
+        bool hit=iter<128u ? ((hitMask[iter>>5u]&(1u<<(iter&31u)))!=0u)
+                           : intersectsTile(rectangle.xy+uvec2(i%span.x,i/span.x),splat);
+        if (!hit) continue;
+        uvec2 tile=rectangle.xy+uvec2(i%span.x,i/span.x);
+        orders[begin]=task.x;
+        tiles[begin++]=tile.y*p.columns+tile.x;
+    }
+#else
     for (uint i=lane; i<area; i+=tileGroupSize) {
         uvec2 tile=rectangle.xy+uvec2(i%span.x,i/span.x);
         if (intersectsTile(tile,splat)) ++count;
     }
     scanCounts(count);
-#ifdef COOPERATIVE_EMIT
-    uint begin=offsets[task.x]+groupOffsets[task.x/256]+chunkOffsets[task.x/65536];
-    begin+=lane==0 ? 0 : prefix[lane-1];
-    // Every lane owns a disjoint slice inside this Gaussian's globally ordered range.
-    for (uint i=lane; i<area; i+=tileGroupSize) {
-        uvec2 tile=rectangle.xy+uvec2(i%span.x,i/span.x);
-        if (!intersectsTile(tile,splat)) continue;
-        orders[begin]=task.x;
-        tiles[begin++]=tile.y*p.columns+tile.x;
-    }
-#else
     if (lane==0) counts[task.x]=prefix[tileGroupSize-1];
 #endif
 }

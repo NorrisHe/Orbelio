@@ -18,5 +18,7 @@ void main() {
         position+=motion.xyz*dt;
     }
     vec3 relative=camera.clipping.z!=0 ? p.forward.xyz : position-p.eye.xyz;
-    p.projected.values[index].color.rgb=color(localIndex,relative);
+    vec3 rgb=color(localIndex,relative);
+    if (any(isnan(rgb)) || any(isinf(rgb))) rgb=vec3(0);
+    p.projected.values[index].color.rgb=rgb;
 }

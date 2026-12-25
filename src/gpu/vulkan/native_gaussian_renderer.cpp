@@ -31,6 +31,9 @@ void resolveRasterMode(FrameState& frame) {
 
 void validateSettings(const RenderSettings& settings) {
     if (std::uint32_t(settings.rasterMode) > std::uint32_t(RasterMode::Automatic) ||
+        std::uint32_t(settings.attributeView) > std::uint32_t(AttributeView::Scale) ||
+        !std::isfinite(settings.attributeMinimum) || !std::isfinite(settings.attributeMaximum) ||
+        settings.tilePairCapacity > 8'000'000 ||
         (settings.tileBinningWidth != 16 && settings.tileBinningWidth != 32 &&
          settings.tileBinningWidth != 64) ||
         !validOutputs(settings.outputs) || std::ranges::any_of(settings.background, [](float value) {
@@ -115,6 +118,7 @@ struct NativeGaussianRenderer::Impl {
                     throw;
                 }
                 model.releaseStaging();
+                projection.releaseStorage();
             }
         }
         planUpload(prepared, frame, model.uploadEnd(frame), capturePending);
@@ -124,13 +128,16 @@ struct NativeGaussianRenderer::Impl {
     PreparedFrame prepareFrame(const FrameState& frame,
                                const GaussianTemporalView& temporal,
                                FrameReport& report) {
+        if (!frame.width || !frame.height) {
+            throw std::invalid_argument("Viewport dimensions must be positive");
+        }
         validateSettings(frame.renderSettings);
         PreparedFrame prepared{};
         prepared.camera = cameraView(frame.camera, frame.width, frame.height);
         const auto change = model.select(frame, temporal);
         const auto previewBudget =
             temporal.active() || frame.scene->sourceGaussians ? frame.renderSettings.gpuPreviewBytes : 0;
-        if (previewBudget && previewBudget < lastPreviewBudget) {
+        if (previewBudget && (!lastPreviewBudget || previewBudget < lastPreviewBudget)) {
             projection.releaseStorage();
             rasterizer.releaseTiles();
         }
@@ -208,6 +215,8 @@ struct NativeGaussianRenderer::Impl {
             rasterizer.readTelemetry(captured);
             report.backend.telemetryFrameIndex = report.frame.frameIndex + 1;
             lastCounterSample = Clock::now();
+        } else if (!captured) {
+            rasterizer.clearTileDiagnostics();
         }
         report.backend.telemetryAgeMs = milliseconds(lastCounterSample);
         report.frame.queryReadbackCpuMs = milliseconds(start);
