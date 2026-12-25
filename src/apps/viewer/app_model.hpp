@@ -104,6 +104,8 @@ public:
 
     std::uint64_t loadGeneration() const { return requestGeneration_; }
 
+    RenderFailure lastRenderFailure() const { return lastRenderFailure_; }
+
     bool cancelModelLoad(std::uint64_t generation);
     Q_INVOKABLE void openFiles(const QList<QUrl>& urls);
     Q_INVOKABLE void unloadModel();
@@ -183,6 +185,7 @@ private:
     std::optional<LoadRequest> pendingRequest_;
     std::optional<std::uint64_t> uploadPendingVersion_;
     bool deviceLost_ = false;
+    RenderFailure lastRenderFailure_ = RenderFailure::None;
     SceneLoader& sceneLoader_;
     ViewportState& viewport_;
     BytePool& cpuPool_;

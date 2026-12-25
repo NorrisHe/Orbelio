@@ -176,15 +176,23 @@ impl Viewer {
                 .ok_or("Missing output schema")?
                 .clone();
             output.insert("$defs".into(), contract["$defs"].clone());
+            let read_only = definition["scope"]
+                .as_str()
+                .is_some_and(|scope| scope.ends_with(":read") && scope != "capture:read");
+            let destructive = matches!(
+                name,
+                "orbelio_open_scene"
+                    | "orbelio_unload_scene"
+                    | "orbelio_capture_viewport"
+                    | "orbelio_export_camera"
+            );
             tools.push(
                 Tool::new(name, description, Arc::new(input))
                     .with_raw_output_schema(Arc::new(output))
                     .annotate(
                         ToolAnnotations::new()
-                            .read_only(definition["scope"].as_str().is_some_and(|scope| {
-                                scope.ends_with(":read") && scope != "capture:read"
-                            }))
-                            .destructive(false)
+                            .read_only(read_only)
+                            .destructive(destructive)
                             .open_world(false),
                     ),
             );
