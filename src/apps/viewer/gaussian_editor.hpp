@@ -18,6 +18,7 @@ class GaussianEditor final : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QVariantList markers READ markers NOTIFY changed)
+    Q_PROPERTY(QVariantList selectionBoxEdges READ selectionBoxEdges NOTIFY changed)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(QPointF pivot READ pivot NOTIFY changed)
@@ -42,6 +43,8 @@ public:
     QString error() const { return error_; }
 
     QVariantList markers() const { return markers_; }
+
+    QVariantList selectionBoxEdges() const { return selectionBoxEdges_; }
 
     bool canUndo() const { return !undo_.empty(); }
 
@@ -74,7 +77,9 @@ public:
                    SceneLoader::ExportReader read);
 
     Q_INVOKABLE void select(QPointF first, QPointF last, int change, double clickRadius);
+    Q_INVOKABLE void selectLasso(const QVariantList& points, int change);
     Q_INVOKABLE void clear();
+    Q_INVOKABLE bool selectAll();
     Q_INVOKABLE bool invertSelection();
     Q_INVOKABLE bool translate(double x, double y, double z);
     Q_INVOKABLE bool rotate(double x, double y, double z);
@@ -198,6 +203,7 @@ private:
     std::vector<TransformChange> undo_;
     std::vector<TransformChange> redo_;
     QVariantList markers_;
+    QVariantList selectionBoxEdges_;
     QPointF pivot_{-1, -1};
     std::optional<std::array<float, 3>> centroid_;
     std::optional<CenterBounds> selectionBounds_;

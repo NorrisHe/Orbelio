@@ -1058,6 +1058,23 @@ void recentFilesCancelLoadAndDragPreviewConstraints() {
         require(!editor->dragging() && !reloaded.viewport.frame(0, 400, 400).dragPreview.has_value() &&
                     editor->canUndo(),
                 "finishDrag did not clear dragPreview and commit edit");
+
+        // Lasso polygon selection, selectAll, and 3D selection bounding-box edges.
+        editor->clear();
+        require(editor->selectAll() && editor->count() > 0 && !editor->selectionBoxEdges().isEmpty(),
+                "selectAll or 3D selectionBoxEdges failed");
+        const auto allCount = editor->count();
+        const QVariantList fullLasso{
+            QPointF(0.0, 0.0), QPointF(1.0, 0.0), QPointF(1.0, 1.0), QPointF(0.0, 1.0)};
+        editor->selectLasso(fullLasso, 0);
+        reloaded.completeRead();
+        require(!editor->busy() && editor->count() > 0 && editor->count() <= allCount,
+                "selectLasso did not select projected Gaussians inside polygon");
+        const QVariantList tinyOffscreenLasso{QPointF(0.0, 0.0), QPointF(0.001, 0.0), QPointF(0.001, 0.001)};
+        editor->selectLasso(tinyOffscreenLasso, 0);
+        reloaded.completeRead();
+        require(!editor->busy() && editor->count() < allCount,
+                "selectLasso selected Gaussians outside tiny corner triangle");
     }
 }
 }

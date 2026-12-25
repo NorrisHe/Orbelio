@@ -271,6 +271,77 @@ void checkFailedOpenRecoveryAndFirstFrameCapture() {
                 fitStatus["operation"].toObject()["error"].toObject()["code"] == "DEVICE_LOST",
             "DeviceLost was masked by AppModel sceneChanged signal ordering");
 }
+
+void checkAsyncArtifactWriteAndOperationLongPoll() {
+    ControlFixture fixture;
+    const auto instances = fixture.call("orbelio_list_instances", {});
+    const auto instanceId = instances["instances"].toArray().first().toObject()["instanceId"].toString();
+    auto ctx = fixture.call("orbelio_get_context", {{"instanceId", instanceId}});
+    const auto controlRev = ctx["controlRevision"].toString();
+    const auto openOk = fixture.call("orbelio_open_scene",
+                                     {{"instanceId", instanceId},
+                                      {"requestId", "req-open-poll"},
+                                      {"expectedControlRevision", controlRev},
+                                      {"rootId", "models"},
+                                      {"relativePath", "guitar.compressed.ply"}});
+    require(openOk["ok"].toBool(), "Opening guitar sample failed");
+    fixture.pump();
+    const auto total = fixture.viewport.gaussianCount();
+    fixture.publishFrame(1, total, total, false);
+    ctx = fixture.call("orbelio_get_context", {{"instanceId", instanceId}});
+    const auto sceneId = ctx["target"].toObject()["sceneId"].toString();
+    const auto snapshotId =
+        ctx["context"].toObject()["completedSnapshot"].toObject()["snapshotId"].toString();
+
+    // Async file export offloads writeArtifact to worker_; long-poll waitMs wakes immediately when finished!
+    const auto exp = fixture.call(
+        "orbelio_export_camera",
+        {{"instanceId", instanceId},
+         {"sceneId", sceneId},
+         {"viewportId", "main"},
+         {"requestId", "req-exp-async"},
+         {"snapshotId", snapshotId},
+         {"outputTarget",
+          QJsonObject{{"outputRootId", "artifacts"}, {"relativePath", "camera.json"}, {"overwrite", true}}}});
+    require(exp["ok"].toBool() && exp["operation"].toObject()["status"] == "applied",
+            "File-backed export_camera did not offload writeArtifact asynchronously");
+    const auto opId = exp["operation"].toObject()["operationId"].toString();
+
+    // Invalid waitMs (> 30000) is rejected.
+    const auto badWait = fixture.call("orbelio_get_operation",
+                                      {{"instanceId", instanceId}, {"operationId", opId}, {"waitMs", 60000}});
+    require(!badWait["ok"].toBool() && badWait["error"].toObject()["code"] == "INVALID_REQUEST",
+            "Out-of-range waitMs was accepted");
+
+    // Open a non-blocking long-poll socket while operation is running, then complete worker_ and pump!
+    QLocalSocket waiter;
+    waiter.connectToServer(fixture.server->endpoint());
+    QElapsedTimer timer;
+    timer.start();
+    while (waiter.state() != QLocalSocket::ConnectedState && timer.elapsed() < 2000) {
+        QCoreApplication::processEvents();
+    }
+    require(waiter.state() == QLocalSocket::ConnectedState, "Long-poll socket could not connect");
+    const QJsonObject pollArgs{{"instanceId", instanceId}, {"operationId", opId}, {"waitMs", 5000}};
+    const QJsonObject pollReq{{"method", QStringLiteral("orbelio_get_operation")}, {"arguments", pollArgs}};
+    waiter.write(QJsonDocument(pollReq).toJson(QJsonDocument::Compact) + '\n');
+    waiter.flush();
+    for (int i = 0; i < 10; ++i) {
+        QCoreApplication::processEvents();
+    }
+    require(waiter.bytesAvailable() == 0, "Long-poll returned prematurely while operation was still running");
+    fixture.pump();
+    QByteArray reply;
+    timer.restart();
+    while (timer.elapsed() < 2000 && !reply.contains('\n')) {
+        QCoreApplication::processEvents();
+        reply += waiter.readAll();
+    }
+    const auto pollReply = QJsonDocument::fromJson(reply.trimmed()).object();
+    require(pollReply["ok"].toBool() && pollReply["operation"].toObject()["status"] == "succeeded" &&
+                QFileInfo::exists(fixture.outputDir.filePath("camera.json")),
+            "Long-poll did not wake up with succeeded status after async artifact write");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -278,6 +349,7 @@ int main(int argc, char** argv) {
     try {
         checkClientCleanupAndPathSecurity();
         checkFailedOpenRecoveryAndFirstFrameCapture();
+        checkAsyncArtifactWriteAndOperationLongPoll();
         std::cout << "ControlServer lifecycle, path security, recovery, capture and DeviceLost: PASS\n";
         return 0;
     } catch (const std::exception& error) {

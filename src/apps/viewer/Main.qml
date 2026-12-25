@@ -26,6 +26,7 @@ Rectangle {
     property int drawerTab: 2
     readonly property bool bookmarksOpen: perfOpen && drawerTab === 1
     property bool selectionMode: false
+    property bool lassoTool: false
     readonly property var gaussianSelection: appModel.gaussianEditor ?? null
     property bool subDialogOpen: false
     property string toastText: ""
@@ -347,6 +348,20 @@ Rectangle {
         onActivated: root.focusSelection()
     }
     Shortcut {
+        sequence: "L"
+        enabled: root.globalShortcutsEnabled && root.selectionMode && root.sceneInteractive
+        onActivated: {
+            root.lassoTool = !root.lassoTool
+            root.showToast(root.lassoTool ? "已切换为套索选区" : "已切换为矩形框选", "info", 1800)
+        }
+    }
+    Shortcut {
+        sequences: [StandardKey.SelectAll]
+        enabled: root.globalShortcutsEnabled && root.selectionMode && root.sceneInteractive
+                 && !(root.gaussianSelection?.busy ?? false)
+        onActivated: root.gaussianSelection.selectAll()
+    }
+    Shortcut {
         sequence: "F"
         enabled: root.globalShortcutsEnabled && appModel.hasScene
         onActivated: root.fitCamera()
@@ -660,6 +675,33 @@ Rectangle {
                 wheel.accepted = true
             }
         }
+        Canvas {
+            id: selectionBoxCanvas
+            objectName: "gaussianSelectionBoxCanvas"
+            anchors.fill: parent
+            readonly property var edges: root.selectionMode && root.gaussianSelection
+                                         ? root.gaussianSelection.selectionBoxEdges : []
+            visible: edges.length > 0 && !(root.gaussianSelection?.dragging ?? false)
+            onEdgesChanged: requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
+            onWidthChanged: if (visible) requestPaint()
+            onHeightChanged: if (visible) requestPaint()
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                if (!visible || !edges.length)
+                    return
+                ctx.strokeStyle = "#99eabf69"
+                ctx.lineWidth = 1.25
+                ctx.beginPath()
+                for (let i = 0; i < edges.length; ++i) {
+                    const e = edges[i]
+                    ctx.moveTo(e.x1 * width, e.y1 * height)
+                    ctx.lineTo(e.x2 * width, e.y2 * height)
+                }
+                ctx.stroke()
+            }
+        }
         Repeater {
             model: root.selectionMode && root.gaussianSelection ? root.gaussianSelection.markers : []
             Rectangle {
@@ -715,6 +757,7 @@ Rectangle {
             cursorShape: enabled ? Qt.CrossCursor : Qt.ArrowCursor
             property point start
             property point end
+            property var lassoPoints: []
             onPressed: mouse => {
                 viewport.forceActiveFocus()
                 root.clearMovement()
@@ -722,23 +765,70 @@ Rectangle {
                 appModel.timeline.playing = false
                 start = Qt.point(mouse.x, mouse.y)
                 end = start
+                lassoPoints = root.lassoTool ? [start] : []
+                lassoCanvas.requestPaint()
             }
-            onPositionChanged: mouse => { if (pressed) end = Qt.point(mouse.x, mouse.y) }
+            onPositionChanged: mouse => {
+                if (!pressed) return
+                end = Qt.point(mouse.x, mouse.y)
+                if (root.lassoTool && lassoPoints.length > 0) {
+                    const prev = lassoPoints[lassoPoints.length - 1]
+                    if (Math.hypot(end.x - prev.x, end.y - prev.y) >= 4) {
+                        lassoPoints = lassoPoints.concat([end])
+                        lassoCanvas.requestPaint()
+                    }
+                }
+            }
             onReleased: mouse => {
                 end = Qt.point(mouse.x, mouse.y)
+                const change = mouse.modifiers & Qt.AltModifier ? 2 : mouse.modifiers & Qt.ShiftModifier ? 1 : 0
+                if (root.lassoTool && lassoPoints.length >= 3) {
+                    const normalized = []
+                    for (let i = 0; i < lassoPoints.length; ++i) {
+                        normalized.push(Qt.point(lassoPoints[i].x / Math.max(1, width),
+                                                 lassoPoints[i].y / Math.max(1, height)))
+                    }
+                    lassoPoints = []
+                    lassoCanvas.requestPaint()
+                    root.gaussianSelection.selectLasso(normalized, change)
+                    return
+                }
+                lassoPoints = []
+                lassoCanvas.requestPaint()
                 const first = Qt.point(start.x / width, start.y / height)
                 const last = Qt.point(end.x / width, end.y / height)
-                const change = mouse.modifiers & Qt.AltModifier ? 2 : mouse.modifiers & Qt.ShiftModifier ? 1 : 0
                 const click = Math.hypot(end.x - start.x, end.y - start.y) < 4
                 root.gaussianSelection.select(first, last, change, click ? 8 / Math.min(width, height) : 0)
             }
             Rectangle {
-                visible: selectionInput.pressed && width > 2 && height > 2
+                visible: !root.lassoTool && selectionInput.pressed && width > 2 && height > 2
                 x: Math.min(selectionInput.start.x, selectionInput.end.x)
                 y: Math.min(selectionInput.start.y, selectionInput.end.y)
                 width: Math.abs(selectionInput.end.x - selectionInput.start.x)
                 height: Math.abs(selectionInput.end.y - selectionInput.start.y)
                 color: "#28eabf69"; border.color: "#eabf69"
+            }
+            Canvas {
+                id: lassoCanvas
+                anchors.fill: parent
+                visible: root.lassoTool && selectionInput.pressed && selectionInput.lassoPoints.length >= 2
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    const pts = selectionInput.lassoPoints
+                    if (!visible || pts.length < 2)
+                        return
+                    ctx.beginPath()
+                    ctx.moveTo(pts[0].x, pts[0].y)
+                    for (let i = 1; i < pts.length; ++i)
+                        ctx.lineTo(pts[i].x, pts[i].y)
+                    ctx.closePath()
+                    ctx.fillStyle = "#28eabf69"
+                    ctx.fill()
+                    ctx.strokeStyle = "#eabf69"
+                    ctx.lineWidth = 1.5
+                    ctx.stroke()
+                }
             }
         }
         Item {
@@ -1140,12 +1230,13 @@ Rectangle {
             color: root.muted
             font.pixelSize: 11
             text: selectionInput.pressed
-                  ? "拖动框选高斯 · 松开确认（Shift 加选 · Alt 减选）"
+                  ? (root.lassoTool ? "拖动套索圈选高斯 · 松开闭合（Shift 加选 · Alt 减选）"
+                                    : "拖动框选高斯 · 松开确认（Shift 加选 · Alt 减选）")
                   : (root.gaussianSelection?.dragging ?? false)
                     ? "拖动变换选区 · X/Y/Z 锁轴 · Shift 吸附 · Esc 取消"
                     : (root.gaussianSelection?.count ?? 0) > 0 && root.canvasWidth >= 900
-                      ? "左键框选 · Shift 加选 · Alt 减选 · 右键环绕 · Shift+F 聚焦 · H 隐藏 · Del 删除"
-                      : "左键框选 · Shift 加选 · Alt 减选 · 右键环绕 · Esc 清空"
+                      ? (root.lassoTool ? "套索" : "框选") + " (L) · Shift 加选 · Alt 减选 · 右键环绕 · Ctrl+A 全选 · Shift+F 聚焦 · H 隐藏 · Del 删除"
+                      : (root.lassoTool ? "左键套索" : "左键框选") + " (L 切换) · Shift 加选 · Alt 减选 · 右键环绕 · Esc 清空"
         }
     }
 

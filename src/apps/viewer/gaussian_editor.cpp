@@ -202,6 +202,7 @@ void GaussianEditor::clear() {
     selectionScope_.reset();
     selected_.clear();
     markers_.clear();
+    selectionBoxEdges_.clear();
     centroid_.reset();
     selectionBounds_.reset();
     pivot_ = {-1, -1};
@@ -317,6 +318,19 @@ bool GaussianEditor::changeOpacity(std::optional<float> opacity) {
 bool GaussianEditor::hideSelection() { return suppressSelection(GaussianVisibility::Hidden); }
 
 bool GaussianEditor::deleteSelection() { return suppressSelection(GaussianVisibility::Deleted); }
+
+bool GaussianEditor::selectAll() {
+    if (drag_ || busy() || !viewport_.hasScene()) {
+        return false;
+    }
+    const auto previous = selected_;
+    selected_.clear();
+    if (invertSelection()) {
+        return true;
+    }
+    selected_ = previous;
+    return false;
+}
 
 bool GaussianEditor::invertSelection() {
     if (drag_ || busy() || !viewport_.hasScene()) {
@@ -1086,6 +1100,62 @@ void GaussianEditor::select(QPointF first, QPointF last, int change, double clic
     Q_EMIT changed();
 }
 
+void GaussianEditor::selectLasso(const QVariantList& points, int change) {
+    if (drag_ || !viewport_.hasScene() || !width_ || !height_ || change < replaceSelection ||
+        change > reduceSelection || points.size() < 3) {
+        return;
+    }
+    std::vector<std::array<float, 2>> polygon;
+    polygon.reserve(std::size_t(points.size()));
+    for (const auto& entry : points) {
+        const auto point = entry.toPointF();
+        if (!finitePoint(point)) {
+            return;
+        }
+        polygon.push_back({float(point.x() * width_), float(point.y() * height_)});
+    }
+    const auto selectionScope = viewport_.selectionScope();
+    if (selectionScope_ != selectionScope) {
+        clear();
+    }
+    cancelPending();
+    pending_.emplace();
+    const auto request = request_;
+    const auto stop = pending_->get_token();
+    const auto state = frame();
+    const auto sampledFrame = viewport_.editScope();
+    selectionScope_ = selectionScope;
+    const QPointer<GaussianEditor> receiver(this);
+    auto* completions = &completions_;
+    error_.clear();
+    const auto polygonBytes = polygon.size() * sizeof(std::array<float, 2>);
+    const bool accepted = worker_.tryPost(
+        [receiver, completions, state, polygon = std::move(polygon), request, sampledFrame, change, stop] {
+            GaussianSelection result;
+            QString error;
+            try {
+                result = selectGaussianCentersInPolygon(state, polygon, maximumSelection, stop);
+            } catch (const std::exception& exception) {
+                error = QString::fromUtf8(exception.what());
+            }
+            if (stop.stop_requested()) {
+                return;
+            }
+            completions->tryPost(
+                [receiver, request, sampledFrame, change, result = std::move(result), error]() mutable {
+                    if (receiver) {
+                        receiver->finish(request, sampledFrame, std::move(result), change, error);
+                    }
+                });
+        },
+        sizeof(state) + polygonBytes);
+    if (!accepted) {
+        pending_.reset();
+        error_ = QStringLiteral("选择任务繁忙，请重试");
+    }
+    Q_EMIT changed();
+}
+
 bool GaussianEditor::applySelection(std::vector<std::size_t> hits, int change) {
     if (change == replaceSelection) {
         selected_ = std::move(hits);
@@ -1134,9 +1204,18 @@ void GaussianEditor::finish(std::uint64_t request,
 
 void GaussianEditor::updateMarkers() {
     markers_.clear();
+    selectionBoxEdges_.clear();
     const auto state = frame();
     for (const auto& point : gaussianSelectionMarkers(state, selected_, maximumMarkers)) {
         markers_.append(QPointF(point[0], point[1]));
+    }
+    if (selectionBounds_ && !drag_) {
+        for (const auto& edge : gaussianSelectionBoxEdges(state, *selectionBounds_)) {
+            selectionBoxEdges_.append(QVariantMap{{"x1", edge.first[0]},
+                                                  {"y1", edge.first[1]},
+                                                  {"x2", edge.second[0]},
+                                                  {"y2", edge.second[1]}});
+        }
     }
     const auto pivot =
         centroid_ ? gaussianViewportPosition(state, drag_ ? drag_->delta.point(*centroid_) : *centroid_)

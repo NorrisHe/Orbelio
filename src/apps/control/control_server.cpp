@@ -411,6 +411,13 @@ ControlServer::~ControlServer() {
     if (captureId_ && viewport_.captureRequestId() == captureId_) {
         viewport_.requestCapture(0);
     }
+    for (auto& waiter : operationWaiters_) {
+        if (waiter.socket) {
+            waiter.socket->abort();
+            waiter.socket->deleteLater();
+        }
+    }
+    operationWaiters_.clear();
 }
 
 void ControlServer::acceptConnections() {
@@ -431,12 +438,87 @@ void ControlServer::acceptConnections() {
         QObject::connect(
             connection, &QLocalSocket::readyRead, &server_, [this, connection] { receive(*connection); });
         QTimer::singleShot(connectionDeadlineMs, connection, [connection] {
-            connection->abort();
-            connection->deleteLater();
+            if (!connection->property("answered").toBool()) {
+                connection->abort();
+                connection->deleteLater();
+            }
         });
         receive(*connection);
         if (connection->state() == QLocalSocket::UnconnectedState) {
             connection->deleteLater();
+        }
+    }
+}
+
+void ControlServer::sendReply(QLocalSocket& connection, const QJsonObject& reply) {
+    if (connection.property("replied").toBool() || connection.state() == QLocalSocket::UnconnectedState) {
+        return;
+    }
+    connection.setProperty("replied", true);
+    connection.write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
+    connection.disconnectFromServer();
+}
+
+bool ControlServer::deferOperationWait(QLocalSocket& connection, const QJsonObject& request) {
+    if (!(cameraWrites_ || !outputRoot_.isEmpty()) ||
+        request["method"].toString() != "orbelio_get_operation" || !request["arguments"].isObject() ||
+        !allowedKeys(request, {u"method", u"arguments"})) {
+        return false;
+    }
+    const auto args = request["arguments"].toObject();
+    const auto id = args["operationId"].toString();
+    const auto waitValue = args["waitMs"];
+    if (!validId(id) || !allowedKeys(args, {u"instanceId", u"operationId", u"waitMs"}) ||
+        waitValue.isUndefined() || !waitValue.isDouble()) {
+        return false;
+    }
+    const double rawWait = waitValue.toDouble(-1.);
+    if (!std::isfinite(rawWait) || rawWait <= 0. || rawWait > 30000. || std::floor(rawWait) != rawWait) {
+        return false;
+    }
+    if (!pending_ || pending_->id != id) {
+        return false;
+    }
+    const int waitMs = int(rawWait);
+    const QPointer<QLocalSocket> socket(&connection);
+    operationWaiters_.push_back({socket, id});
+    QTimer::singleShot(waitMs, &connection, [this, socket, id] {
+        if (!socket || socket->property("replied").toBool()) {
+            return;
+        }
+        std::erase_if(operationWaiters_,
+                      [&](const OperationWaiter& w) { return !w.socket || w.socket == socket; });
+        const auto known = std::ranges::find(operations_, id, &Operation::id);
+        const auto reply = known == operations_.end()
+                               ? failure("INVALID_REQUEST", "The operation is unknown or expired")
+                               : success({{"operation", known->result}});
+        sendReply(*socket, reply);
+    });
+    return true;
+}
+
+void ControlServer::notifyOperationWaiters(const QString& operationId) {
+    if (operationWaiters_.empty()) {
+        return;
+    }
+    const auto known = std::ranges::find(operations_, operationId, &Operation::id);
+    const auto reply = known == operations_.end()
+                           ? failure("INVALID_REQUEST", "The operation is unknown or expired")
+                           : success({{"operation", known->result}});
+    std::vector<QPointer<QLocalSocket>> matched;
+    std::erase_if(operationWaiters_, [&](const OperationWaiter& waiter) {
+        if (!waiter.socket || waiter.socket->property("replied").toBool()) {
+            return true;
+        }
+        if (waiter.operationId == operationId) {
+            matched.push_back(waiter.socket);
+            return true;
+        }
+        return false;
+    });
+    for (const auto& socket : matched) {
+        if (socket) {
+            sendReply(*socket, reply);
         }
     }
 }
@@ -453,14 +535,17 @@ void ControlServer::receive(QLocalSocket& connection) {
     if (line.size() > maximumRequestBytes || !line.endsWith('\n') || !document.isObject()) {
         reply = failure("INVALID_REQUEST", "Expected one bounded JSON request");
     } else {
+        const auto request = document.object();
+        if (deferOperationWait(connection, request)) {
+            return;
+        }
         try {
-            reply = dispatch(document.object());
+            reply = dispatch(request);
         } catch (const std::exception&) {
             reply = failure("CONFLICT", "The Viewer could not complete the local control command");
         }
     }
-    connection.write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
-    connection.disconnectFromServer();
+    sendReply(connection, reply);
 }
 
 QJsonObject ControlServer::dispatch(const QJsonObject& request) {
@@ -555,9 +640,14 @@ void ControlServer::observeRender() {
 
 QJsonObject ControlServer::getOperation(const QJsonObject& args) const {
     const auto id = args["operationId"].toString();
-    if (!validId(id) || !allowedKeys(args, {u"instanceId", u"operationId", u"waitMs"}) ||
-        (!args["waitMs"].isUndefined() && args["waitMs"].toInt(-1) != 0)) {
-        return failure("INVALID_REQUEST", "Expected an operation ID and nonblocking poll");
+    const auto waitValue = args["waitMs"];
+    bool validWait = waitValue.isUndefined();
+    if (!validWait && waitValue.isDouble()) {
+        const double raw = waitValue.toDouble(-1.);
+        validWait = std::isfinite(raw) && raw >= 0. && raw <= 30000. && std::floor(raw) == raw;
+    }
+    if (!validId(id) || !allowedKeys(args, {u"instanceId", u"operationId", u"waitMs"}) || !validWait) {
+        return failure("INVALID_REQUEST", "Expected an operation ID and valid waitMs (0..30000)");
     }
     const auto known = std::ranges::find(operations_, id, &Operation::id);
     if (known == operations_.end()) {
@@ -594,7 +684,9 @@ void ControlServer::finishOperation(const char* status, const char* errorCode, c
     }
     captureId_ = 0;
     captureSource_.reset();
+    const auto finishedId = pending_->id;
     pending_ = nullptr;
+    notifyOperationWaiters(finishedId);
 }
 
 QJsonObject ControlServer::changeCamera(const QString& method, const QJsonObject& args) {
@@ -934,12 +1026,38 @@ void ControlServer::acceptCapture(const FrameReport& report, const QString& erro
 
 void ControlServer::encodeCapture(std::shared_ptr<const FrameCapture> image) {
     const auto operationId = pending_->id;
+    const auto output = pending_->request["outputTarget"].toObject();
+    QString outputFile;
+    bool overwrite = false;
+    if (!output.isEmpty()) {
+        outputFile = allowedOutputPath(outputRoot_, output["relativePath"].toString(), "png");
+        if (outputFile.isEmpty()) {
+            finishOperation("failed", "ACCESS_DENIED", "The authorized output path is unavailable");
+            return;
+        }
+        overwrite = output["overwrite"].toBool();
+    }
     const QPointer<QLocalServer> lifetime(&server_);
     if (!worker_.tryPost(
-            [this, lifetime, operationId, image, &completions = completions_] {
-                completions.tryPost([this, lifetime, operationId, png = encodePng(*image)] {
+            [this, lifetime, operationId, image, outputFile, overwrite, &completions = completions_] {
+                auto png = encodePng(*image);
+                bool writeOk = true;
+                if (!outputFile.isEmpty() && !png.isEmpty() && png.size() <= maxArtifactBytes) {
+                    writeOk = writeArtifact(outputFile, png, overwrite);
+                }
+                completions.tryPost([this,
+                                     lifetime,
+                                     operationId,
+                                     png = std::move(png),
+                                     hasFile = !outputFile.isEmpty(),
+                                     writeOk]() mutable {
                     if (lifetime && pending_ && pending_->id == operationId) {
-                        publishArtifact(png);
+                        if (hasFile && !writeOk) {
+                            finishOperation(
+                                "failed", "CONFLICT", "Could not publish the artifact to the requested file");
+                        } else {
+                            publishArtifact(std::move(png), hasFile);
+                        }
                     }
                 });
             },
@@ -948,7 +1066,7 @@ void ControlServer::encodeCapture(std::shared_ptr<const FrameCapture> image) {
     }
 }
 
-void ControlServer::publishArtifact(QByteArray bytes) {
+void ControlServer::publishArtifact(QByteArray bytes, bool alreadyWritten) {
     if (bytes.isEmpty() || bytes.size() > maxArtifactBytes) {
         finishOperation("failed",
                         bytes.isEmpty() ? "CONFLICT" : "BUDGET_EXCEEDED",
@@ -957,18 +1075,43 @@ void ControlServer::publishArtifact(QByteArray bytes) {
     }
     const bool capture = pending_->method == captureMethod;
     const auto output = pending_->request["outputTarget"].toObject();
-    if (!output.isEmpty()) {
+    if (!alreadyWritten && !output.isEmpty()) {
         const auto file =
             allowedOutputPath(outputRoot_, output["relativePath"].toString(), capture ? "png" : "json");
         if (file.isEmpty()) {
             finishOperation("failed", "ACCESS_DENIED", "The authorized output path is unavailable");
             return;
         }
-        if (!writeArtifact(file, bytes, output["overwrite"].toBool())) {
-            finishOperation("failed", "CONFLICT", "Could not publish the artifact to the requested file");
-            return;
+        const bool overwrite = output["overwrite"].toBool();
+        const auto operationId = pending_->id;
+        const QPointer<QLocalServer> lifetime(&server_);
+        const auto retained = std::size_t(bytes.size());
+        if (!worker_.tryPost(
+                [this, lifetime, operationId, file, bytes, overwrite, &completions = completions_]() mutable {
+                    const bool ok = writeArtifact(file, bytes, overwrite);
+                    completions.tryPost(
+                        [this, lifetime, operationId, bytes = std::move(bytes), ok]() mutable {
+                            if (lifetime && pending_ && pending_->id == operationId) {
+                                if (!ok) {
+                                    finishOperation("failed",
+                                                    "CONFLICT",
+                                                    "Could not publish the artifact to the requested file");
+                                } else {
+                                    finalizeArtifact(std::move(bytes));
+                                }
+                            }
+                        });
+                },
+                retained)) {
+            finishOperation("failed", "BUSY", "The artifact writer worker is busy");
         }
+        return;
     }
+    finalizeArtifact(std::move(bytes));
+}
+
+void ControlServer::finalizeArtifact(QByteArray bytes) {
+    const bool capture = pending_->method == captureMethod;
     const auto id = newId();
     QJsonObject metadata{
         {"artifactId", id},
