@@ -47,7 +47,7 @@ StaticScene DecodeContext::createScene(std::size_t count, unsigned degree, std::
     checkWorking(bytes);
     StaticScene scene{};
     scene.memory = resident.reserve(bytes);
-    outputBytes = bytes;
+    outputBytes = checkedSum(outputBytes, bytes);
     scene.shDegree = degree;
     scene.format = std::move(format);
     scene.positions.resize(count * 3);
@@ -72,16 +72,16 @@ WorkingReservation::~WorkingReservation() {
 }
 
 void normalizeRotation(StaticScene& scene, std::size_t index) {
-    float squaredNorm = 0;
+    double squaredNorm = 0;
     for (std::size_t axis = 0; axis < 4; ++axis) {
-        const auto value = scene.rotations[index * 4 + axis];
+        const auto value = static_cast<double>(scene.rotations[index * 4 + axis]);
         squaredNorm += value * value;
     }
     require(std::isfinite(squaredNorm) && squaredNorm > minimumQuaternionNorm, "Invalid Gaussian quaternion");
-    if (std::abs(squaredNorm - 1.f) <= quaternionTolerance) {
+    if (std::abs(squaredNorm - 1.0) <= quaternionTolerance) {
         return;
     }
-    const auto inverseNorm = 1.f / std::sqrt(squaredNorm);
+    const auto inverseNorm = static_cast<float>(1.0 / std::sqrt(squaredNorm));
     for (std::size_t axis = 0; axis < 4; ++axis) {
         scene.rotations[index * 4 + axis] *= inverseNorm;
     }

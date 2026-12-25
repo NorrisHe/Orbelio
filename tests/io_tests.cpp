@@ -1,5 +1,7 @@
 #include <io_executor.hpp>
+#include <gui_executor.hpp>
 #include <asset_reader.hpp>
+#include <orbelio/core/model_decoder.hpp>
 #include <orbelio/core/scene_loader.hpp>
 #include "fdu_fixture.hpp"
 #include <QCoreApplication>
@@ -348,6 +350,90 @@ void checkStreamedPlySequence(orbelio::QtIoExecutor& io) {
     first = {};
     require(!loader.residentBytes(), "PLY results retained resident memory");
 }
+
+void checkSplatDequantization() {
+    const auto valid = tinyGaussian();
+    const auto scene = orbelio::decodeModel(
+        std::as_bytes(std::span(valid.data(), std::size_t(valid.size()))), "unit.splat", {});
+    require(scene.count() == 1 && std::abs(scene.rotations[0] - 1.f) < 1e-6f &&
+                std::abs(scene.rotations[1]) < 1e-6f && std::abs(scene.rotations[2]) < 1e-6f &&
+                std::abs(scene.rotations[3]) < 1e-6f,
+            "SPLAT identity quaternion did not dequantize around 128");
+    QByteArray zeroQuat = valid;
+    zeroQuat[28] = char(0x80);
+    zeroQuat[29] = char(0x80);
+    zeroQuat[30] = char(0x80);
+    zeroQuat[31] = char(0x80);
+    bool rejected = false;
+    try {
+        (void)orbelio::decodeModel(
+            std::as_bytes(std::span(zeroQuat.data(), std::size_t(zeroQuat.size()))), "zero.splat", {});
+    } catch (const std::exception&) {
+        rejected = true;
+    }
+    require(rejected, "SPLAT all-zero quaternion (128,128,128,128) was not rejected");
+}
+
+void checkIoExecutorLifetimeAndValidation(orbelio::QtIoExecutor& io) {
+    bool rejectedZero = false;
+    try {
+        orbelio::QtIoExecutor invalid(1, 1024, 0);
+    } catch (const std::invalid_argument&) {
+        rejectedZero = true;
+    }
+    require(rejectedZero, "QtIoExecutor accepted non-positive workerCount");
+
+    auto resource = std::make_shared<int>(42);
+    std::weak_ptr<int> weak = resource;
+    post(
+        io,
+        [held = std::move(resource)] { (void)*held; },
+        taskReservationBytes,
+        "Lifetime test task rejected");
+    io.drain();
+    require(weak.expired(), "Task captured resource outlived QtIoExecutor::drain()");
+}
+
+void checkGuiExecutorExceptionIsolation() {
+    orbelio::QtGuiExecutor gui;
+    require(!gui.tryPost({}), "QtGuiExecutor accepted empty task");
+    bool ranAfter = false;
+    require(gui.tryPost([] { throw std::runtime_error("intentional gui test error"); }),
+            "QtGuiExecutor rejected throwing task");
+    require(gui.tryPost([&] { ranAfter = true; }), "QtGuiExecutor rejected follow-up task");
+    QCoreApplication::processEvents();
+    require(ranAfter, "Exception in QtGuiExecutor prevented subsequent completions");
+}
+
+void checkAssetReaderSafety() {
+    QTemporaryDir dir;
+    require(dir.isValid(), "Could not create asset reader test dir");
+    const auto modelPath = dir.filePath("model.json");
+    writeFixture(modelPath, "{}");
+    require(QDir(dir.path()).mkdir("subdir"), "Could not create test subdir");
+
+    const auto previousName = QThread::currentThread()->objectName();
+    QThread::currentThread()->setObjectName("Test.Thread");
+    const auto restoreName = qScopeGuard([&] { QThread::currentThread()->setObjectName(previousName); });
+    orbelio::QtAssetReader reader;
+    orbelio::BytePool pool(ioByteBudget);
+    const auto stream = reader.openStream(modelPath.toUtf8().toStdString());
+    require(stream && QThread::currentThread()->objectName() == "Test.Thread",
+            "QtAssetReader::openStream mutated calling thread name");
+
+    auto expectRelatedFail = [&](std::string_view relative, const char* reason) {
+        bool failed = false;
+        try {
+            (void)reader.readRelated(modelPath.toUtf8().toStdString(), relative, pool, ioByteBudget);
+        } catch (const std::exception&) {
+            failed = true;
+        }
+        require(failed, reason);
+    };
+    expectRelatedFail(std::string_view("a\0b.webp", 8), "readRelated allowed embedded NUL");
+    expectRelatedFail("subdir", "readRelated allowed opening a directory");
+    expectRelatedFail("../escape.webp", "readRelated allowed parent traversal");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -357,6 +443,10 @@ int main(int argc, char** argv) {
         checkSingleWorkerReuse(io);
         checkBackpressure(io);
         checkExceptionAccounting(io);
+        checkIoExecutorLifetimeAndValidation(io);
+        checkGuiExecutorExceptionIsolation();
+        checkAssetReaderSafety();
+        checkSplatDequantization();
         checkQueuedSceneReadsKeepSeparateMemoryBudgets(io);
         checkStreamedFduScene(io);
         checkFduPageReload(io);

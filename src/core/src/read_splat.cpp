@@ -22,7 +22,7 @@ StaticScene readSplat(std::span<const std::byte> data, DecodeContext& context) {
         }
         scene.opacityLogits[i] = logit(bytes.u8(at + colorOffset + 3) / byteMaximum);
         for (std::size_t axis = 0; axis < 4; ++axis) {
-            scene.rotations[i * 4 + axis] = bytes.u8(at + rotationOffset + axis) / byteMaximum * 2.f - 1.f;
+            scene.rotations[i * 4 + axis] = (float(bytes.u8(at + rotationOffset + axis)) - 128.f) / 128.f;
         }
     }
     return scene;

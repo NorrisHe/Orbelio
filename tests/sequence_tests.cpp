@@ -1,5 +1,7 @@
 #include <orbelio/core/ply_sequence.hpp>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -43,6 +45,19 @@ void timestampBoundaries() {
             "Loop endpoint or non-loop clamp is incorrect");
     require(sequence.frames[1].asset == "C:/data/frames/second.ply",
             "Manifest-relative frame path was not resolved");
+
+    orbelio::FrameSequence nearEnd{};
+    nearEnd.frames.push_back({1000.0, "a.ply"});
+    nearEnd.endTimeSeconds = 1001.0;
+    const auto wrapped = nearEnd.advance(1000.0, std::nextafter(1.0, 0.0), true);
+    require(wrapped >= 1000.0 && wrapped < 1001.0,
+            "IEEE-754 loop rounding reached endTimeSeconds instead of wrapping");
+
+    orbelio::FrameSequence zeroDuration{};
+    zeroDuration.frames.push_back({5.0, "a.ply"});
+    zeroDuration.endTimeSeconds = 5.0;
+    require(zeroDuration.advance(5.0, 0.5, true) == 5.0,
+            "Zero-duration sequence loop produced NaN instead of start");
 }
 
 void invalidManifests() {
