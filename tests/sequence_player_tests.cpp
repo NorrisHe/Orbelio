@@ -778,6 +778,57 @@ void inspectorPublishesTheConfirmedFrameWithoutPerformanceRefresh() {
                 fixture.model.inspector()["gaussians"].toInt() == 8,
             "Performance throttling hid the newly confirmed Inspector frame");
 }
+
+void playbackRateLoopRangeAndFailureReset() {
+    Fixture fixture;
+    auto& player = fixture.model.sequencePlayer();
+    require(player.playbackRate() == 1.0 && !player.hasLoopRange(),
+            "SequencePlayer did not initialize default playback rate and loop range");
+    player.cyclePlaybackRate();
+    require(player.playbackRate() == 2.0, "cyclePlaybackRate did not step from 1x to 2x");
+    player.cyclePlaybackRate();
+    require(player.playbackRate() == 0.25, "cyclePlaybackRate did not wrap to 0.25x");
+    player.setPlaybackRate(2.0);
+
+    require(player.setLoopStart(.2) && player.setLoopEnd(.5) && player.hasLoopRange(),
+            "Failed to configure valid A-B loop range");
+    require(!player.setLoopEnd(.1), "Loop end before loop start was accepted");
+    player.setLooping(true);
+    player.setPlaying(true);
+    require(std::abs(player.requestedTime() - .2) < 1e-6, "Playing did not start at loopStartTime");
+    player.advance(.1); // scaled = 0.2 -> 0.4
+    require(std::abs(player.requestedTime() - .4) < 1e-6, "Playback rate did not scale advance delta");
+    player.advance(.1); // scaled = 0.2 -> wraps 0.4 + 0.2 inside [0.2, 0.5) => 0.3
+    require(std::abs(player.requestedTime() - .3) < 1e-6, "A-B loop range did not wrap cleanly");
+    player.clearLoopRange();
+    require(!player.hasLoopRange(), "clearLoopRange did not clear loop bounds");
+
+    player.setPlaying(false);
+    const auto settle = [&] {
+        while (player.busy() || !fixture.worker.tasks.empty()) {
+            if (!fixture.worker.tasks.empty()) {
+                fixture.read();
+            } else {
+                fixture.frame();
+            }
+        }
+    };
+    settle();
+    player.seek(0.);
+    settle();
+    require(player.frameIndex() == 0, "Could not settle back to frame 0");
+    player.step(10);
+    require(std::abs(player.requestedTime() - 1.0) < 1e-6, "step(10) did not advance 10 frames");
+    settle();
+    require(player.frameIndex() == 10, "step(10) frame did not commit");
+
+    // Failing a seek on a PLY sequence must reset requestedTime back to the displayed frame time!
+    fixture.reader.assets.erase("C:/test/20.ply");
+    player.seek(2.0);
+    fixture.read();
+    require(!player.error().isEmpty() && std::abs(player.requestedTime() - player.frameTime()) < 1e-6,
+            "Failed PLY seek did not reset requestedTime to displayed frameTime");
+}
 }
 
 int main(int argc, char** argv) {
@@ -805,6 +856,7 @@ int main(int argc, char** argv) {
         partialUploadsPreserveRollback();
         seekMetricsRequireTheMatchingCompletedTarget();
         inspectorPublishesTheConfirmedFrameWithoutPerformanceRefresh();
+        playbackRateLoopRangeAndFailureReset();
         std::cout << "30 variable-count frames, serialized GPU acknowledgement, cache and recovery passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -132,6 +132,27 @@ void CameraTools::restoreBookmark(int index) {
     }
 }
 
+bool CameraTools::renameBookmark(int index, const QString& name) {
+    const auto trimmed = name.trimmed();
+    if (index < 0 || std::size_t(index) >= bookmarks_.size() || trimmed.isEmpty() || trimmed.size() > 64) {
+        return false;
+    }
+    bookmarks_[std::size_t(index)].name = trimmed;
+    status_ = "Bookmark renamed";
+    Q_EMIT changed();
+    return true;
+}
+
+bool CameraTools::updateBookmark(int index) {
+    if (!viewport_.hasScene() || index < 0 || std::size_t(index) >= bookmarks_.size()) {
+        return false;
+    }
+    bookmarks_[std::size_t(index)].camera = viewport_.camera();
+    status_ = "Bookmark updated to current view";
+    Q_EMIT changed();
+    return true;
+}
+
 void CameraTools::removeBookmark(int index) {
     if (index >= 0 && std::size_t(index) < bookmarks_.size()) {
         bookmarks_.erase(bookmarks_.begin() + index);

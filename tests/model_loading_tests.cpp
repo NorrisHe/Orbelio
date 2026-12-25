@@ -955,6 +955,43 @@ void editEqualityAndResetSemantics() {
     require(outOfRangeOpacity.opacityLogit(0.f) == -100.f,
             "Negative opacity should clamp to -100 logit instead of NaN");
 }
+
+void selectionSuppressInvertAndDismissError() {
+    Fixture fixture;
+    fixture.model->installGaussianEditor(fixture.worker, fixture.completions);
+    auto* editor = fixture.model->gaussianEditor();
+    fixture.loadReady(guitarPath);
+    orbelio::FrameStats stats{};
+    stats.sceneVersion = fixture.viewport.sceneVersion();
+    stats.viewportWidth = 100;
+    stats.viewportHeight = 100;
+    editor->observeFrame(stats);
+    const auto total = fixture.model->gaussianCount();
+    require(total > 2 && fixture.model->canSaveGaussianEdits(), "Local file model should allow saving edits");
+
+    // Invert empty selection selects all visible Gaussians.
+    require(editor->invertSelection() && std::size_t(editor->count()) == total,
+            "Invert on empty selection did not select all visible Gaussians");
+
+    // Hiding/deleting selection prevents cropToSelection() from blanking the viewport.
+    require(editor->hideSelection() && !editor->cropToSelection(),
+            "Hidden selection should not allow cropping to hidden points");
+    require(editor->deleteSelection() && !editor->cropToSelection(),
+            "Deleted selection should not allow cropping to deleted points");
+    editor->clear();
+    require(editor->canRestoreVisibility() && editor->restoreVisibility(),
+            "Could not restore hidden visibility");
+
+    // Failed second load leaves previous scene intact, and dismissError() restores Ready.
+    fixture.model->loadModel(QStringLiteral("missing-file.ply"));
+    fixture.completeRead();
+    require(fixture.model->loadState() == "Error" && fixture.model->hasScene() &&
+                fixture.model->canSaveGaussianEdits(),
+            "Failed second load blocked saving edits on preserved scene");
+    fixture.model->dismissError();
+    require(fixture.model->loadState() == "Ready" && fixture.model->hasScene(),
+            "dismissError did not restore Ready state on preserved scene");
+}
 }
 
 int main(int argc, char** argv) {
@@ -984,6 +1021,7 @@ int main(int argc, char** argv) {
         inspectorTracksCommittedAssetsAndRangeSettings();
         deviceLossStopsPlaybackAndRejectsFurtherLoads();
         editEqualityAndResetSemantics();
+        selectionSuppressInvertAndDismissError();
         std::cout << "Model loading, coalescing, stale frames, budgets, recovery and shutdown: PASS\n";
         return 0;
     } catch (const std::exception& error) {

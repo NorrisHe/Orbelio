@@ -24,6 +24,8 @@ Rectangle {
         ["CPU 当前需求", "CPU required"], ["CPU 已分配", "CPU allocated"],
         ["GPU 可用上限", "GPU usable maximum"], ["GPU 模型可申请上限", "GPU model application maximum"],
         ["GPU 模型与上传需求", "GPU model required"],
+        ["GPU 预览常驻 / 上限", "GPU preview resident / limit"],
+        ["GPU 预览页 / 驱逐", "GPU preview pages / evictions"],
         ["模型", "Model buffers"], ["预处理", "Preprocess buffers"],
         ["排序临时资源", "Sort scratch"], ["像素与视口目标", "Pixel buffers + target"],
         ["统计与截图", "Statistics / capture"], ["GS 预留 / 扩容", "GS reserved / growths"],
@@ -103,7 +105,12 @@ Rectangle {
                     palette.button: "#1a2430"; palette.buttonText: editor.ink
                     value: appModel.maxGaussians
                     textFromValue: function(value) { return value === 0 ? "不限" : String(value) }
-                    valueFromText: function(text) { return text === "不限" ? 0 : Number(text) }
+                    valueFromText: function(text) {
+                        const trimmed = text.trim()
+                        if (trimmed === "不限") return 0
+                        const parsed = Number(trimmed)
+                        return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : value
+                    }
                     onValueModified: appModel.maxGaussians = value
                 }
             }
@@ -121,7 +128,12 @@ Rectangle {
                     palette.button: "#1a2430"; palette.buttonText: editor.ink
                     value: appModel.uploadGaussiansPerFrame
                     textFromValue: function(value) { return value === 0 ? "不限" : String(value) }
-                    valueFromText: function(text) { return text === "不限" ? 0 : Number(text) }
+                    valueFromText: function(text) {
+                        const trimmed = text.trim()
+                        if (trimmed === "不限") return 0
+                        const parsed = Number(trimmed)
+                        return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : value
+                    }
                     onValueModified: appModel.uploadGaussiansPerFrame = value
                 }
             }
@@ -176,22 +188,26 @@ Rectangle {
                 visible: appModel.timeline.active; Layout.fillWidth: true; spacing: 16
                 Rectangle { height: 1; Layout.fillWidth: true; color: editor.rule }
                 Repeater {
-                    model: [["缓存使用 / 容量", panel.cacheSize()],
-                            ["缓存命中 / 查询", panel.sequenceStats.cacheLookups == null ? "不适用" : panel.sequenceStats.cacheHits + " / " + panel.sequenceStats.cacheLookups],
-                            ["Seek 可见 p50/p95", panel.sequenceTiming("seekFirstVisibleMs")],
-                            ["Seek 就绪 p50/p95", panel.sequenceTiming("seekTargetReadyMs")],
-                            ["Seek 有效样本", (panel.sequenceStats.seekTargetReadyMs?.samples ?? 0) + " / 120"],
-                            ["读取队列", panel.sequenceTiming("workerQueueMs")],
-                            ["文件读取", panel.sequenceTiming("readMs")],
-                            ["解码与关联资源", panel.sequenceTiming("decodeMs")],
-                            ["完成回调队列", panel.sequenceTiming("completionQueueMs")],
-                            ["加载总耗时", panel.sequenceTiming("loadTotalMs")]]
+                    model: [["缓存使用 / 容量", "cacheSize"],
+                            ["缓存命中 / 查询", "cacheHits"],
+                            ["Seek 可见 p50/p95", "seekFirstVisibleMs"],
+                            ["Seek 就绪 p50/p95", "seekTargetReadyMs"],
+                            ["Seek 有效样本", "seekSamples"],
+                            ["读取队列", "workerQueueMs"],
+                            ["文件读取", "readMs"],
+                            ["解码与关联资源", "decodeMs"],
+                            ["完成回调队列", "completionQueueMs"],
+                            ["加载总耗时", "loadTotalMs"]]
                     RowLayout {
                         required property var modelData
                         Layout.fillWidth: true
                         Text { text: modelData[0]; color: editor.muted; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
                         Text {
-                            text: modelData[1]; color: editor.ink; font.pixelSize: 11; font.family: "Consolas"
+                            text: modelData[1] === "cacheSize" ? panel.cacheSize() :
+                                  modelData[1] === "cacheHits" ? (panel.sequenceStats.cacheLookups == null ? "不适用" : panel.sequenceStats.cacheHits + " / " + panel.sequenceStats.cacheLookups) :
+                                  modelData[1] === "seekSamples" ? ((panel.sequenceStats.seekTargetReadyMs?.samples ?? 0) + " / 120") :
+                                  panel.sequenceTiming(modelData[1])
+                            color: editor.ink; font.pixelSize: 11; font.family: "Consolas"
                             Layout.preferredWidth: 158; Layout.minimumWidth: 158; Layout.maximumWidth: 158
                             horizontalAlignment: Text.AlignRight
                         }

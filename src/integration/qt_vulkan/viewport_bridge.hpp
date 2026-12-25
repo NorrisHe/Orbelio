@@ -87,6 +87,13 @@ public:
         refreshCamera();
     }
 
+    Q_INVOKABLE bool focusBounds(double minX,
+                                 double minY,
+                                 double minZ,
+                                 double maxX,
+                                 double maxY,
+                                 double maxZ);
+
 Q_SIGNALS:
     void frameCompleted(const FrameReport& report, const QString& error);
     void frameRequested();

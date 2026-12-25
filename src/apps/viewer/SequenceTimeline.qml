@@ -75,6 +75,11 @@ Rectangle {
                     restoreMode: Binding.RestoreNone
                 }
                 onTextEdited: userEdited = true
+                onActiveFocusChanged: if (!activeFocus) userEdited = false
+                Keys.onEscapePressed: {
+                    userEdited = false
+                    focus = false
+                }
                 onEditingFinished: {
                     const value = Number(text)
                     const commit = userEdited && text.trim() && Number.isFinite(value)
@@ -134,6 +139,13 @@ Rectangle {
                 x: seekSlider.leftPadding; y: seekSlider.topPadding + seekSlider.availableHeight / 2 - 1
                 width: seekSlider.availableWidth; height: 2; color: "#41505d"
                 Rectangle {
+                    visible: bar.timeline.hasLoopRange ?? false
+                    readonly property real span: Math.max(0.000001, seekSlider.to - seekSlider.from)
+                    x: ((bar.timeline.loopStartTime ?? seekSlider.from) - seekSlider.from) / span * parent.width
+                    width: Math.max(2, ((bar.timeline.loopEndTime ?? seekSlider.to) - (bar.timeline.loopStartTime ?? seekSlider.from)) / span * parent.width)
+                    y: -1; height: 4; color: "#88ddb263"
+                }
+                Rectangle {
                     x: (bar.timeline.frameTime - seekSlider.from) / Math.max(0.000001, seekSlider.to - seekSlider.from) * parent.width - 1
                     y: -5; width: 2; height: 12; color: "#e2e8ee"
                 }
@@ -146,8 +158,9 @@ Rectangle {
     }
     Rectangle {
         visible: bar.timeline.error !== ""
-        anchors.left: parent.left; anchors.right: parent.right
-        anchors.bottom: parent.top; anchors.margins: 12
+        anchors.left: parent.left; anchors.leftMargin: 26
+        anchors.bottom: parent.top; anchors.bottomMargin: 12
+        width: Math.min(parent.width - 320, 560)
         height: 34; radius: 3; color: "#f519212b"; border.color: "#41505d"
         Text {
             anchors.fill: parent; anchors.margins: 8

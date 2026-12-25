@@ -29,6 +29,8 @@ public:
     QString screenshotSize() const;
     Q_INVOKABLE void saveBookmark();
     Q_INVOKABLE void restoreBookmark(int index);
+    Q_INVOKABLE bool renameBookmark(int index, const QString& name);
+    Q_INVOKABLE bool updateBookmark(int index);
     Q_INVOKABLE void removeBookmark(int index);
     Q_INVOKABLE void exportCamera(const QUrl& destination);
     Q_INVOKABLE void saveScreenshot(const QUrl& destination);

@@ -7,12 +7,14 @@ ColumnLayout {
     required property var editor
     readonly property var info: appModel.inspector
     readonly property bool rangeEditable: appModel.attributeView === 1 || appModel.attributeView === 3
-    readonly property bool editReady: appModel.loadState === "Ready" &&
+    readonly property bool editReady: appModel.hasScene && !appModel.loading &&
                                      !(editor.gaussianSelection?.busy ?? false) &&
                                      !(editor.gaussianSelection?.dragging ?? false)
     readonly property bool selectionEditable: editReady && (editor.gaussianSelection?.count ?? 0) > 0
     readonly property int shDegree: panel.info.shDegree ?? 0
     property bool invalidRange: false
+    property bool rangeEdited: false
+    property bool invalidEditInput: false
     spacing: 16
     objectName: "inspectorPanel"
     function vector(value) { return value ? value.map(x => Number(x).toPrecision(5)).join("  ") : "不可用" }
@@ -26,6 +28,7 @@ ColumnLayout {
         rangeMinimum.text = Number(appModel.attributeMinimum).toPrecision(5)
         rangeMaximum.text = Number(appModel.attributeMaximum).toPrecision(5)
         invalidRange = false
+        rangeEdited = false
     }
     Component.onCompleted: syncRange()
     Connections { target: appModel; function onRenderSettingsChanged() { panel.syncRange() } }
@@ -39,6 +42,18 @@ ColumnLayout {
                 text: "已选 " + (editor.gaussianSelection?.count ?? 0)
                 color: editor.ink
                 Layout.fillWidth: true
+            }
+            UiButton {
+                objectName: "invertGaussianSelectionButton"
+                text: "反选"
+                enabled: panel.editReady
+                onClicked: editor.gaussianSelection.invertSelection()
+            }
+            UiButton {
+                objectName: "focusGaussianSelectionButton"
+                text: "聚焦"
+                enabled: panel.selectionEditable
+                onClicked: editor.focusSelection()
             }
             UiButton {
                 objectName: "clearGaussianSelectionButton"
@@ -64,6 +79,7 @@ ColumnLayout {
                    .concat(panel.shDegree > 0 ? ["方向性 SH"] : [])
             Accessible.name: "选区变换"
             onCurrentIndexChanged: {
+                panel.invalidEditInput = false
                 for (let i = 0; i < translationFields.count; ++i) {
                     const field = translationFields.itemAt(i)
                     if (field)
@@ -123,9 +139,19 @@ ColumnLayout {
                                 transformMode.currentIndex === 2 ? selection.scale(values[0]) :
                                 transformMode.currentIndex === 1 ? selection.rotate(values[0], values[1], values[2]) :
                                 selection.translate(values[0], values[1], values[2])
-                if (success)
+                if (success) {
+                    panel.invalidEditInput = false
                     fields.forEach(field => field.clear())
+                } else {
+                    panel.invalidEditInput = !(selection.error && selection.error.length > 0)
+                }
             }
+        }
+        Text {
+            visible: panel.invalidEditInput
+            text: "请输入有效数值（不透明度/RGB 须在 0–1，缩放倍率须大于 0）"
+            color: "#dc746a"; font.pixelSize: 11; wrapMode: Text.WordWrap
+            Layout.fillWidth: true
         }
         UiButton {
             visible: transformMode.currentIndex >= 4
@@ -176,8 +202,8 @@ ColumnLayout {
         }
         UiButton {
             objectName: "saveGaussianEditsButton"
-            text: "保存编辑"
-            enabled: appModel.loadState === "Ready" && (appModel.gaussianEditsDirty ?? false)
+            text: (appModel.gaussianEditsDirty ?? false) ? "保存编辑 *" : "保存编辑"
+            enabled: (appModel.canSaveGaussianEdits ?? false) && (appModel.gaussianEditsDirty ?? false)
                      && !(editor.gaussianSelection?.dragging ?? false)
             onClicked: appModel.saveGaussianEditDocument()
         }
@@ -271,7 +297,11 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         Text { text: "跨帧 ID"; color: editor.muted; font.pixelSize: 11; Layout.fillWidth: true }
-        Text { text: (panel.info.hasStableIds ?? false) ? "FDU 源高斯" : "不支持"; color: editor.ink; font.pixelSize: 11 }
+        Text {
+            text: panel.info.format === "FDU 4DGS" ? "FDU 源高斯" :
+                  (panel.info.hasStableIds ?? false) ? "已跟踪序列 ID" : "不支持"
+            color: editor.ink; font.pixelSize: 11
+        }
     }
     Rectangle { Layout.fillWidth: true; height: 1; color: editor.rule }
     ComboBox {
@@ -299,7 +329,9 @@ ColumnLayout {
             Layout.preferredWidth: 135; Layout.minimumWidth: 135; Layout.maximumWidth: 135; implicitHeight: 32
             enabled: panel.rangeEditable; selectByMouse: true; color: editor.ink; font.family: "Consolas"; font.pixelSize: 11
             opacity: enabled ? 1 : 0.4
-            horizontalAlignment: Text.AlignRight; onEditingFinished: panel.applyRange()
+            horizontalAlignment: Text.AlignRight
+            onTextEdited: panel.rangeEdited = true
+            onEditingFinished: { if (panel.rangeEdited) { panel.rangeEdited = false; panel.applyRange() } }
             background: Rectangle { color: "#111820"; border.color: panel.invalidRange ? "#dc746a" : editor.rule; radius: 2 }
         }
         TextField {
@@ -307,7 +339,9 @@ ColumnLayout {
             Layout.preferredWidth: 135; Layout.minimumWidth: 135; Layout.maximumWidth: 135; implicitHeight: 32
             enabled: panel.rangeEditable; selectByMouse: true; color: editor.ink; font.family: "Consolas"; font.pixelSize: 11
             opacity: enabled ? 1 : 0.4
-            horizontalAlignment: Text.AlignRight; onEditingFinished: panel.applyRange()
+            horizontalAlignment: Text.AlignRight
+            onTextEdited: panel.rangeEdited = true
+            onEditingFinished: { if (panel.rangeEdited) { panel.rangeEdited = false; panel.applyRange() } }
             background: Rectangle { color: "#111820"; border.color: panel.invalidRange ? "#dc746a" : editor.rule; radius: 2 }
         }
     }

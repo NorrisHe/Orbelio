@@ -47,7 +47,7 @@ Rectangle {
                     objectName: "saveOpeningCameraButton"
                     text: "设为初始视角"
                     Layout.fillWidth: true; Layout.preferredHeight: 32
-                    enabled: appModel.loadState === "Ready"
+                    enabled: appModel.hasScene && !appModel.loading
                     onClicked: {
                         editor.clearMovement()
                         if (!appModel.saveOpeningCamera()) editor.showOutputStatus("无法保存初始视角")
@@ -57,11 +57,17 @@ Rectangle {
                     objectName: "clearOpeningCameraButton"
                     glyph: "Trash"; width: 28; height: 32
                     Accessible.name: "清除模型初始视角"
-                    enabled: appModel.loadState === "Ready" && appModel.hasSavedOpeningCamera
+                    enabled: appModel.hasScene && !appModel.loading && appModel.hasSavedOpeningCamera
                     onClicked: {
                         if (!appModel.clearOpeningCamera()) editor.showOutputStatus("无法清除初始视角")
                     }
                 }
+            }
+            Text {
+                visible: cameraTools.status !== "" && !cameraTools.busy
+                text: cameraTools.status
+                color: editor.muted; font.pixelSize: 11; wrapMode: Text.WordWrap
+                Layout.fillWidth: true
             }
             Image {
                 visible: !cameraTools.bookmarks.length
@@ -86,6 +92,12 @@ Rectangle {
                             editor.autoOrbit = false
                             cameraTools.restoreBookmark(index)
                         }
+                    }
+                    UiButton {
+                        objectName: index === 0 ? "updateBookmarkButton" : "updateBookmark-" + index
+                        glyph: "Check"; Accessible.name: "更新 " + modelData; width: 28
+                        enabled: appModel.hasScene
+                        onClicked: cameraTools.updateBookmark(index)
                     }
                     UiButton {
                         objectName: index === 0 ? "removeBookmarkButton" : "removeBookmark-" + index

@@ -30,6 +30,11 @@ Rectangle {
     property bool outputPending: false
     readonly property int timelineHeight: appModel.timeline.active ? sequenceTimeline.height : 0
     readonly property bool moving: !!(heldKeys[Qt.Key_W] || heldKeys[Qt.Key_A] || heldKeys[Qt.Key_S] || heldKeys[Qt.Key_D] || heldKeys[Qt.Key_Q] || heldKeys[Qt.Key_E])
+    readonly property bool dialogOpen: exportDialog.visible || cameraExportDialog.visible || screenshotDialog.visible
+                                       || gaussianPlyDialog.visible || modelFileDialog.visible
+    readonly property bool textInputFocused: root.Window.activeFocusItem instanceof TextInput
+                                             || root.Window.activeFocusItem instanceof TextEdit
+    readonly property bool sceneInteractive: appModel.hasScene && !appModel.loading
     onMovingChanged: lastTick = Date.now()
 
     function clearMovement() { heldKeys = ({}) }
@@ -99,8 +104,17 @@ Rectangle {
         viewportBridge.resetCamera()
     }
 
+    function focusSelection() {
+        const bounds = root.gaussianSelection?.selectionBounds
+        if (!bounds || !bounds.minimum || !bounds.maximum) return false
+        clearMovement()
+        autoOrbit = false
+        return viewportBridge.focusBounds(bounds.minimum[0], bounds.minimum[1], bounds.minimum[2],
+                                          bounds.maximum[0], bounds.maximum[1], bounds.maximum[2])
+    }
+
     FrameAnimation {
-        running: (root.playing && !appModel.timeline.active) || root.autoOrbit || root.moving
+        running: (root.playing && appModel.hasScene && !appModel.timeline.active) || root.autoOrbit || root.moving
         onRunningChanged: if (running) root.lastTick = Date.now()
         onTriggered: {
             const now = Date.now()
@@ -159,9 +173,65 @@ Rectangle {
 
     Shortcut {
         sequences: [StandardKey.Open]
-        enabled: !exportDialog.visible && !cameraExportDialog.visible && !screenshotDialog.visible
-                 && !gaussianPlyDialog.visible && !modelFileDialog.visible
+        enabled: !root.dialogOpen
         onActivated: modelFileDialog.open()
+    }
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: !root.dialogOpen && !root.textInputFocused && root.sceneInteractive
+                 && (root.gaussianSelection?.canUndo ?? false)
+        onActivated: root.gaussianSelection.undo()
+    }
+    Shortcut {
+        sequences: [StandardKey.Redo]
+        enabled: !root.dialogOpen && !root.textInputFocused && root.sceneInteractive
+                 && (root.gaussianSelection?.canRedo ?? false)
+        onActivated: root.gaussianSelection.redo()
+    }
+    Shortcut {
+        sequences: [StandardKey.Save]
+        enabled: !root.dialogOpen && !root.textInputFocused && appModel.canSaveGaussianEdits
+                 && appModel.gaussianEditsDirty && !(root.gaussianSelection?.dragging ?? false)
+        onActivated: appModel.saveGaussianEditDocument()
+    }
+    Shortcut {
+        sequence: "Delete"
+        enabled: !root.dialogOpen && !root.textInputFocused && root.selectionMode && root.sceneInteractive
+                 && (root.gaussianSelection?.count ?? 0) > 0 && !(root.gaussianSelection?.busy ?? false)
+                 && !(root.gaussianSelection?.dragging ?? false)
+        onActivated: root.gaussianSelection.deleteSelection()
+    }
+    Shortcut {
+        sequence: "H"
+        enabled: !root.dialogOpen && !root.textInputFocused && root.selectionMode && root.sceneInteractive
+                 && (root.gaussianSelection?.count ?? 0) > 0 && !(root.gaussianSelection?.busy ?? false)
+                 && !(root.gaussianSelection?.dragging ?? false)
+        onActivated: root.gaussianSelection.hideSelection()
+    }
+    Shortcut {
+        sequence: "Shift+H"
+        enabled: !root.dialogOpen && !root.textInputFocused && root.selectionMode && root.sceneInteractive
+                 && (root.gaussianSelection?.canRestoreVisibility ?? false)
+        onActivated: root.gaussianSelection.restoreVisibility()
+    }
+    Shortcut {
+        sequence: "B"
+        enabled: !root.dialogOpen && !root.textInputFocused && root.gaussianSelection !== null && root.sceneInteractive
+        onActivated: {
+            root.selectionMode = !root.selectionMode
+            root.clearMovement()
+            if (root.selectionMode) {
+                root.bookmarksOpen = false
+                root.inspectorOpen = true
+                root.perfOpen = true
+            }
+        }
+    }
+    Shortcut {
+        sequence: "Shift+F"
+        enabled: !root.dialogOpen && !root.textInputFocused && root.selectionMode && root.sceneInteractive
+                 && (root.gaussianSelection?.count ?? 0) > 0
+        onActivated: root.focusSelection()
     }
     Connections {
         target: cameraTools
@@ -187,7 +257,7 @@ Rectangle {
     }
     Connections {
         target: appModel
-        function onHasSceneChanged() {
+        function onChanged() {
             if (!appModel.hasScene)
                 root.selectionMode = false
         }
@@ -216,6 +286,17 @@ Rectangle {
             }
             if (root.movementKey(event, true)) return
             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+            const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+            if (appModel.timeline.active && event.key === Qt.Key_Left) {
+                appModel.timeline.step(shift ? -10 : -1)
+                event.accepted = true
+                return
+            }
+            if (appModel.timeline.active && event.key === Qt.Key_Right) {
+                appModel.timeline.step(shift ? 10 : 1)
+                event.accepted = true
+                return
+            }
             if (event.isAutoRepeat) { event.accepted = true; return }
             if (event.key === Qt.Key_V) root.switchCameraMode(!viewportBridge.freeCamera)
             else if (event.key === Qt.Key_Escape) {
@@ -223,11 +304,46 @@ Rectangle {
                 if (root.selectionMode && root.gaussianSelection) root.gaussianSelection.clear()
                 else focus = false
             }
-            else if (event.key === Qt.Key_F) root.fitCamera()
+            else if (event.key === Qt.Key_F) {
+                if (shift && root.selectionMode) root.focusSelection()
+                else root.fitCamera()
+            }
             else if (event.key === Qt.Key_R) root.resetCamera()
             else if (appModel.timeline.active && event.key === Qt.Key_Space) appModel.timeline.playing = !appModel.timeline.playing
-            else if (appModel.timeline.active && event.key === Qt.Key_Left) appModel.timeline.step(-1)
-            else if (appModel.timeline.active && event.key === Qt.Key_Right) appModel.timeline.step(1)
+            else if (appModel.timeline.active && event.key === Qt.Key_Home) appModel.timeline.seek(appModel.timeline.loopStartTime)
+            else if (appModel.timeline.active && event.key === Qt.Key_End) appModel.timeline.seek(appModel.timeline.loopEndTime)
+            else if (appModel.timeline.active && event.key === Qt.Key_BracketLeft) {
+                if (appModel.timeline.setLoopStart(appModel.timeline.requestedTime))
+                    root.showOutputStatus("已设置循环起点：" + appModel.timeline.loopStartTime.toFixed(3) + " s")
+            }
+            else if (appModel.timeline.active && event.key === Qt.Key_BracketRight) {
+                if (appModel.timeline.setLoopEnd(appModel.timeline.requestedTime))
+                    root.showOutputStatus("已设置循环终点：" + appModel.timeline.loopEndTime.toFixed(3) + " s")
+            }
+            else if (appModel.timeline.active && event.key === Qt.Key_Backslash) {
+                appModel.timeline.clearLoopRange()
+                root.showOutputStatus("已清除 A-B 循环范围")
+            }
+            else if (appModel.timeline.active && event.key === Qt.Key_Minus) {
+                appModel.timeline.playbackRate = appModel.timeline.playbackRate * 0.5
+                root.showOutputStatus("播放倍速：" + appModel.timeline.playbackRate + "×")
+            }
+            else if (appModel.timeline.active && event.key === Qt.Key_Equal) {
+                appModel.timeline.playbackRate = appModel.timeline.playbackRate * 2.0
+                root.showOutputStatus("播放倍速：" + appModel.timeline.playbackRate + "×")
+            }
+            else if (appModel.timeline.active && event.key === Qt.Key_0) {
+                appModel.timeline.playbackRate = 1.0
+                root.showOutputStatus("播放倍速：1×")
+            }
+            else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 && !shift) {
+                const idx = event.key - Qt.Key_1
+                if (idx < cameraTools.bookmarks.length) {
+                    root.clearMovement()
+                    root.autoOrbit = false
+                    cameraTools.restoreBookmark(idx)
+                }
+            }
             else return
             event.accepted = true
         }
@@ -242,7 +358,7 @@ Rectangle {
                 root.autoOrbit = false
                 lastPosition = Qt.point(mouse.x, mouse.y)
                 panning = mouse.button === Qt.MiddleButton
-                    || (mouse.button === Qt.RightButton && !viewportBridge.freeCamera)
+                    || (mouse.button === Qt.RightButton && !viewportBridge.freeCamera && !root.selectionMode)
                     || (mouse.button === Qt.LeftButton && (mouse.modifiers & Qt.ShiftModifier) !== 0)
             }
             onPositionChanged: mouse => {
@@ -282,7 +398,7 @@ Rectangle {
             id: selectionInput
             objectName: "gaussianSelectionInput"
             anchors.fill: parent
-            enabled: root.selectionMode && root.gaussianSelection !== null && appModel.loadState === "Ready"
+            enabled: root.selectionMode && root.gaussianSelection !== null && root.sceneInteractive
             acceptedButtons: Qt.LeftButton
             cursorShape: enabled ? Qt.CrossCursor : Qt.ArrowCursor
             property point start
@@ -317,7 +433,7 @@ Rectangle {
             id: editHandles
             readonly property var editor: root.gaussianSelection
             readonly property point pivot: editor?.pivot ?? Qt.point(-1, -1)
-            visible: root.selectionMode && appModel.loadState === "Ready" && !(editor?.busy ?? false)
+            visible: root.selectionMode && root.sceneInteractive && !(editor?.busy ?? false)
                      && !appModel.timeline.playing && !appModel.timeline.busy
                      && ((editor?.dragging ?? false) || (pivot.x >= 0 && pivot.y >= 0))
             x: pivot.x * viewport.width
@@ -424,7 +540,7 @@ Rectangle {
                 text: root.selectionMode ? "选择" : "浏览"
                 selected: root.selectionMode
                 Layout.preferredWidth: 58
-                enabled: root.gaussianSelection !== null && appModel.loadState === "Ready"
+                enabled: root.gaussianSelection !== null && root.sceneInteractive
                 onClicked: {
                     root.selectionMode = !root.selectionMode
                     root.clearMovement()
@@ -439,14 +555,14 @@ Rectangle {
                 objectName: "undoGaussianEditButton"
                 text: "撤销"
                 visible: root.selectionMode
-                enabled: appModel.loadState === "Ready" && (root.gaussianSelection?.canUndo ?? false)
+                enabled: root.sceneInteractive && (root.gaussianSelection?.canUndo ?? false)
                 onClicked: root.gaussianSelection.undo()
             }
             UiButton {
                 objectName: "redoGaussianEditButton"
                 text: "重做"
                 visible: root.selectionMode
-                enabled: appModel.loadState === "Ready" && (root.gaussianSelection?.canRedo ?? false)
+                enabled: root.sceneInteractive && (root.gaussianSelection?.canRedo ?? false)
                 onClicked: root.gaussianSelection.redo()
             }
             Item { Layout.fillWidth: true }
@@ -592,6 +708,12 @@ Rectangle {
             UiButton {
                 visible: appModel.loadState === "Error"
                 text: "打开…"; onClicked: modelFileDialog.open()
+            }
+            UiButton {
+                visible: appModel.loadState === "Error" && appModel.hasScene
+                glyph: "X"; width: 24; height: 24; glyphSize: 14
+                Accessible.name: "关闭错误提示"
+                onClicked: appModel.dismissError()
             }
         }
     }
