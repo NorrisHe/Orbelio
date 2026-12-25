@@ -135,13 +135,12 @@ void ViewportBridge::transitionToCamera(const CameraState& target, bool animated
     const auto from = state_.camera();
     if (!animated || !cameraTransitionsEnabled_ || transitionDurationMs_ <= 0 || from == target ||
         from.projection != target.projection || from.intrinsics != target.intrinsics) {
-        cancelTransition();
         state_.setCamera(target);
         refreshCamera();
         return;
     }
     const bool wasTransitioning = transition_.has_value();
-    const bool modeChanged = from.freeFlight != target.freeFlight || from.projection != target.projection ||
+    const bool modeChanged = from.freeFlight != target.freeFlight ||
                              from.verticalFieldOfViewDegrees != target.verticalFieldOfViewDegrees;
     auto start = from;
     start.freeFlight = target.freeFlight;
@@ -397,7 +396,9 @@ bool ViewportBridge::focusBounds(double minX,
     const double dz = maxZ - minZ;
     const float radius = std::max(0.01f, float(0.5 * std::sqrt(dx * dx + dy * dy + dz * dz)));
     auto camera = state_.camera();
+    const float sceneRadius = camera.sceneRadius;
     camera.fit(center, radius);
+    camera.sceneRadius = sceneRadius;
     transitionToCamera(camera, animated);
     return true;
 }

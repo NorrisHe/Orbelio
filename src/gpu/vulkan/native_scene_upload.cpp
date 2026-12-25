@@ -186,7 +186,9 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
         temporal_ = nextTemporal;
         updatePreview(std::move(sources));
         updateCrop(frame.crop);
-        uploadedDragPreview_.reset();
+        if (residentPages() == 0) {
+            uploadedDragPreview_.reset();
+        }
         clearPreviewCache();
         uploadedCount_ = 0;
         ++uploads_;
@@ -198,7 +200,9 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
         if (sources != previewSources_) {
             updatePreview(std::move(sources));
             updateCrop(frame.crop);
-            uploadedDragPreview_.reset();
+            if (residentPages() == 0) {
+                uploadedDragPreview_.reset();
+            }
             clearPreviewCache();
             ++uploads_;
             return Change::Upload;
@@ -298,21 +302,6 @@ std::optional<GaussianTransform> NativeSceneUpload::effectiveTransformFor(std::s
         return *base;
     }
     return applyPreviewToBase(base ? *base : GaussianTransform{}, *dragPreview_);
-}
-
-std::optional<std::array<float, 3>> NativeSceneUpload::effectiveDcOverrideFor(
-    std::size_t source,
-    const GaussianTransform* edit) const {
-    if (dragPreview_ && dragPreview_->indices && dragPreview_->baseColorDcOverride &&
-        std::ranges::binary_search(*dragPreview_->indices, sourceIndex(source))) {
-        return *dragPreview_->baseColorDcOverride;
-    }
-    if (edit) {
-        if (const auto* channel = overrideFor(edit->harmonics.get(), 0)) {
-            return *channel;
-        }
-    }
-    return std::nullopt;
 }
 
 void NativeSceneUpload::clearPreviewCache() {
@@ -419,8 +408,7 @@ void NativeSceneUpload::packOrientation(std::byte* output,
 
 void NativeSceneUpload::packHarmonics(std::byte* output,
                                       std::size_t source,
-                                      const GaussianTransform* edit,
-                                      const std::array<float, 3>* dcOverride) const {
+                                      const GaussianTransform* edit) const {
     const auto baseBytes = (scene_->shRestCoefficients() + 1) * 3 * sizeof(float);
     std::memcpy(output, scene_->sh0.data() + source * 3, 3 * sizeof(float));
     if (scene_->shRestCoefficients()) {
@@ -434,9 +422,6 @@ void NativeSceneUpload::packHarmonics(std::byte* output,
                 std::memcpy(output + index * coefficientBytes, value.data(), coefficientBytes);
             }
         }
-    }
-    if (dcOverride) {
-        std::memcpy(output, dcOverride->data(), coefficientBytes);
     }
     if (temporal_.active()) {
         const auto temporalBytes = baseBytes * temporal_.degree;
@@ -482,13 +467,11 @@ void NativeSceneUpload::packUpload(std::size_t first, std::size_t end) {
         } else {
             const auto edit = effectiveTransformFor(source);
             const auto* editPtr = edit ? &*edit : nullptr;
-            const auto dcOverride = effectiveDcOverrideFor(source, editPtr);
             packPosition(bytes + i * positionStride(), source, editPtr);
             packOrientation(bytes + points * positionStride() + i * orientationBytes, source, editPtr);
             packHarmonics(bytes + points * (positionStride() + orientationBytes) + i * harmonicStride(),
                           source,
-                          editPtr,
-                          dcOverride ? &*dcOverride : nullptr);
+                          editPtr);
         }
     }
 }
@@ -597,9 +580,6 @@ void NativeSceneUpload::prepareEdits(std::size_t end) {
         const bool geomChanged = !uploadedDragPreview_ ||
                                  uploadedDragPreview_->delta != dragPreview_->delta ||
                                  uploadedDragPreview_->opacityOverride != dragPreview_->opacityOverride;
-        const bool dcChanged = !uploadedDragPreview_ ? dragPreview_->baseColorDcOverride.has_value()
-                                                     : uploadedDragPreview_->baseColorDcOverride !=
-                                                           dragPreview_->baseColorDcOverride;
         if (geomChanged) {
             editSlots_.reserve(previewSlots_.size());
             previewEditIndices_.reserve(previewSlots_.size());
@@ -608,14 +588,6 @@ void NativeSceneUpload::prepareEdits(std::size_t end) {
                 if (slot < first || slot >= last) {
                     editSlots_.push_back(slot);
                     previewEditIndices_.push_back(i);
-                }
-            }
-        }
-        if (dcChanged) {
-            shEdits_.reserve(previewSlots_.size());
-            for (const auto slot : previewSlots_) {
-                if (slot < first || slot >= last) {
-                    shEdits_.push_back({slot, 0});
                 }
             }
         }
@@ -629,20 +601,11 @@ void NativeSceneUpload::prepareEdits(std::size_t end) {
         cachedPreviewBase_ == transforms_ && cachedPreviewBound_ == bound) {
         const bool hadGeom = uploadedDragPreview_->delta != GaussianTransform{} ||
                              uploadedDragPreview_->opacityOverride.has_value();
-        const bool hadDc = uploadedDragPreview_->baseColorDcOverride.has_value();
         if (hadGeom) {
             editSlots_.reserve(previewSlots_.size());
             for (const auto slot : previewSlots_) {
                 if (slot < first || slot >= last) {
                     editSlots_.push_back(slot);
-                }
-            }
-        }
-        if (hadDc) {
-            shEdits_.reserve(previewSlots_.size());
-            for (const auto slot : previewSlots_) {
-                if (slot < first || slot >= last) {
-                    shEdits_.push_back({slot, 0});
                 }
             }
         }
@@ -720,9 +683,6 @@ void NativeSceneUpload::prepareEdits(std::size_t end) {
             if (sourceIndex(decodedIndex(searchLow)) == id && (searchLow < first || searchLow >= last) &&
                 (!limitedPreview() || pages_[searchLow / pageGaussians].ready)) {
                 editSlots_.push_back(searchLow);
-                if (preview->baseColorDcOverride) {
-                    shEdits_.push_back({searchLow, 0});
-                }
             }
         }
     };
@@ -731,15 +691,6 @@ void NativeSceneUpload::prepareEdits(std::size_t end) {
         addPreviewSlots(dragPreview_);
         std::ranges::sort(editSlots_);
         editSlots_.erase(std::ranges::unique(editSlots_).begin(), editSlots_.end());
-        std::ranges::sort(shEdits_, [](const ShEdit& a, const ShEdit& b) {
-            return std::tie(a.slot, a.coefficient) < std::tie(b.slot, b.coefficient);
-        });
-        shEdits_.erase(std::ranges::unique(shEdits_,
-                                           [](const ShEdit& a, const ShEdit& b) {
-                                               return a.slot == b.slot && a.coefficient == b.coefficient;
-                                           })
-                           .begin(),
-                       shEdits_.end());
     }
     if (dragPreview_ && dragPreview_->indices) {
         ensurePreviewCache(bound);
@@ -783,12 +734,7 @@ void NativeSceneUpload::recordEdits(VkCommandBuffer command) {
         const auto [slot, index] = shEdits_[i];
         const auto source = decodedIndex(slot);
         const auto* edit = transformFor(source);
-        std::optional<std::array<float, 3>> dcOverride;
-        if (index == 0) {
-            dcOverride = effectiveDcOverrideFor(source, edit);
-        }
-        const auto* channel = index == 0 ? (dcOverride ? &*dcOverride : nullptr)
-                                         : (edit ? overrideFor(edit->harmonics.get(), index) : nullptr);
+        const auto* channel = edit ? overrideFor(edit->harmonics.get(), index) : nullptr;
         const auto* base =
             index ? scene_->shRest.data() + (source * rest + index - 1) * 3 : scene_->sh0.data() + source * 3;
         std::memcpy(
@@ -906,6 +852,7 @@ void NativeSceneUpload::commitUpload(std::size_t end) {
         const auto first = nextMissingPage(uploadedCount_, end);
         if (first < end) {
             pages_[first / pageGaussians].ready = true;
+            clearPreviewCache();
         }
     } else if (temporal_.active() && uploadedCount_ != end && end == targetCount_) {
         destroyBuffer(allocator_, staging_);

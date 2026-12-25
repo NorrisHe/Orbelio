@@ -54,7 +54,6 @@ struct GaussianDragPreview {
     std::shared_ptr<const std::vector<std::size_t>> indices;
     GaussianTransform delta{};
     std::optional<float> opacityOverride;
-    std::optional<std::array<float, 3>> baseColorDcOverride;
     std::uint64_t serial = 0;
 
     bool operator==(const GaussianDragPreview&) const = default;

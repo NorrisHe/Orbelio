@@ -190,13 +190,6 @@ void bindNativeBuffers(VkCommandBuffer command,
         command, bindPoint, pipeline.layout, 0, static_cast<std::uint32_t>(i), writes.data());
 }
 
-void nativeImageBarrier(VkCommandBuffer command,
-                        VkPipelineStageFlags sourceStage,
-                        VkPipelineStageFlags destinationStage,
-                        const VkImageMemoryBarrier& barrier) {
-    vkCmdPipelineBarrier(command, sourceStage, destinationStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
-}
-
 void nativeImageBarriers(VkCommandBuffer command,
                          VkPipelineStageFlags sourceStage,
                          VkPipelineStageFlags destinationStage,

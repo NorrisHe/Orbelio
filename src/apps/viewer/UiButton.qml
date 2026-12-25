@@ -10,7 +10,6 @@ Button {
     property bool underlined: false
     property bool circle: false
     property bool alignLeft: false
-    property bool glyphAfter: false
     property int textSize: 13
     property int glyphSize: 20
     implicitWidth: Math.max(30, (glyph ? glyphSize : 0) + textLabel.implicitWidth + (text && glyph ? 9 : 0) + (primary || outlined ? 28 : 8))
@@ -35,7 +34,6 @@ Button {
     contentItem: Item {
     Row {
         id: contents
-        layoutDirection: control.glyphAfter ? Qt.RightToLeft : Qt.LeftToRight
         spacing: control.text && control.glyph ? 9 : 0
         anchors.verticalCenter: parent.verticalCenter
         x: control.alignLeft ? 0 : (parent.width - width) / 2

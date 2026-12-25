@@ -100,10 +100,6 @@ CameraTools::CameraTools(ViewportState& viewport,
     connect(&bridge_, &ViewportBridge::frameCompleted, this, &CameraTools::acceptFrame);
 }
 
-QString CameraTools::screenshotSize() const {
-    return QStringLiteral("仅视口区域 · %1 × %2 px · PNG").arg(width_).arg(height_);
-}
-
 CameraTools::~CameraTools() {
     if (focusPick_) {
         focusPick_->request_stop();
@@ -324,8 +320,6 @@ void CameraTools::focusPointAt(double normalizedX, double normalizedY) {
                 }
                 if (point) {
                     guard->bridge_.focusPoint((*point)[0], (*point)[1], (*point)[2], true);
-                } else {
-                    Q_EMIT guard->focusPointMissed();
                 }
             });
         },

@@ -6,6 +6,7 @@ Popup {
     id: dialog
     required property var editor
     property string actionLabel: "继续"
+    property bool resolved: false
     signal saveAndContinueRequested()
     signal exportPlyRequested()
     signal discardRequested()
@@ -20,9 +21,14 @@ Popup {
     padding: 24
     closePolicy: Popup.CloseOnEscape
     onOpened: {
+        resolved = false
         editor.clearMovement()
         editor.gaussianSelection?.cancelDrag()
         appModel.timeline.playing = false
+    }
+    onClosed: {
+        if (!resolved)
+            cancelled()
     }
 
     background: Rectangle {
@@ -71,16 +77,14 @@ Popup {
                 objectName: "unsavedCancelButton"
                 text: "取消"
                 outlined: true
-                onClicked: {
-                    dialog.close()
-                    dialog.cancelled()
-                }
+                onClicked: dialog.close()
             }
             UiButton {
                 objectName: "unsavedDiscardButton"
                 text: "放弃修改"
                 outlined: true
                 onClicked: {
+                    dialog.resolved = true
                     dialog.close()
                     dialog.discardRequested()
                 }
@@ -98,6 +102,7 @@ Popup {
                 text: "导出 PLY…"
                 primary: true
                 onClicked: {
+                    dialog.resolved = true
                     dialog.close()
                     dialog.exportPlyRequested()
                 }
