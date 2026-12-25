@@ -10,7 +10,7 @@ layout(set=0,binding=4,rgba32f) writeonly uniform image2D depth;
 #endif
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(pixel,textureSize(accumulated,0)))) return;
+    if (any(greaterThanEqual(pixel,ivec2(p.controls.yz)))) return;
     vec4 value = texelFetch(accumulated,pixel,0);
     imageStore(target,pixel,vec4(value.rgb+value.a*p.background.rgb,1));
 #ifdef FLOAT_OUTPUT

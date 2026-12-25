@@ -64,6 +64,13 @@ void main() {
 #else
     uvec2 pixel = gl_GlobalInvocationID.xy;
 #endif
+#ifdef TILE_MACRO
+    uvec2 range = ranges[bin.y*p.columns+bin.x];
+#else
+    uvec2 range = ranges[gl_WorkGroupID.y*p.columns+gl_WorkGroupID.x];
+#endif
+    // Targets are cleared to (0,0,0,1) by the preceding render pass; empty tiles need no writes or diagnostics.
+    if (range.x >= range.y) return;
     bool valid = all(lessThan(pixel,p.viewport));
     bool done = !valid;
     if (lane==0) {
@@ -79,11 +86,6 @@ void main() {
     barrier();
     if (done) atomicAdd(finished,1);
     barrier();
-#ifdef TILE_MACRO
-    uvec2 range = ranges[bin.y*p.columns+bin.x];
-#else
-    uvec2 range = ranges[gl_WorkGroupID.y*p.columns+gl_WorkGroupID.x];
-#endif
     precise vec3 rgb = vec3(0);
     precise float transmittance = 1;
     precise float depth = 0;

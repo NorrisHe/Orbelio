@@ -141,6 +141,8 @@ void NativeFrameOutput::composeImage(VkCommandBuffer command,
               frame.renderSettings.background.end(),
               settings.background.begin());
     settings.controls[0] = std::uint32_t(outputs);
+    settings.controls[1] = frame.width;
+    settings.controls[2] = frame.height;
     vkCmdPushConstants(command, pipeline.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(settings), &settings);
     vkCmdDispatch(command,
                   (frame.width + composeGroupSize - 1) / composeGroupSize,
@@ -162,6 +164,11 @@ void NativeFrameOutput::recordCapture(VkCommandBuffer command,
                                       const FrameState& frame,
                                       VkImage display,
                                       const NativeCapturePlan& plan) {
+    if (!plan.count) {
+        return;
+    }
+    std::array<VkImageMemoryBarrier, 4> barriers{};
+    VkPipelineStageFlags srcStages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     for (std::size_t i = 0; i < plan.count; ++i) {
         const auto& plane = plan.planes[i];
         const auto image = captureImage(plane.output, display);
@@ -173,11 +180,16 @@ void NativeFrameOutput::recordCapture(VkCommandBuffer command,
         barrier.srcAccessMask =
             VK_ACCESS_SHADER_WRITE_BIT | (normals ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0);
         barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        nativeImageBarrier(command,
-                           normals ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
-                                   : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                           VK_PIPELINE_STAGE_TRANSFER_BIT,
-                           barrier);
+        if (normals) {
+            srcStages |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        }
+        barriers[i] = barrier;
+    }
+    nativeImageBarriers(
+        command, srcStages, VK_PIPELINE_STAGE_TRANSFER_BIT, std::span(barriers).first(plan.count));
+    for (std::size_t i = 0; i < plan.count; ++i) {
+        const auto& plane = plan.planes[i];
+        const auto image = captureImage(plane.output, display);
         VkBufferImageCopy copy{};
         copy.bufferOffset = plane.offset;
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -187,16 +199,13 @@ void NativeFrameOutput::recordCapture(VkCommandBuffer command,
     }
 }
 
-static void makeReadable(VkCommandBuffer command, VkImage image, bool captured) {
+static VkImageMemoryBarrier readableBarrier(VkImage image, bool captured) {
     auto barrier = imageBarrier(image,
                                 captured ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    barrier.srcAccessMask = captured ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.srcAccessMask = captured ? 0 : VK_ACCESS_SHADER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    nativeImageBarrier(command,
-                       captured ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                       barrier);
+    return barrier;
 }
 
 void NativeFrameOutput::reserveCapture(const FrameState& frame, const NativeCapturePlan& plan) {
@@ -225,17 +234,26 @@ bool NativeFrameOutput::capturePending(const FrameState& frame) const {
 }
 
 void NativeFrameOutput::publishLayouts(VkCommandBuffer command, VkImage display, RenderOutput captured) {
-    makeReadable(command, display, hasOutput(captured, RenderOutput::Display));
+    std::array<VkImageMemoryBarrier, 4> barriers{};
+    std::size_t count = 0;
+    VkPipelineStageFlags srcStages = 0;
+    auto push = [&](VkImage image, bool wasCaptured) {
+        barriers[count++] = readableBarrier(image, wasCaptured);
+        srcStages |= wasCaptured ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    };
+    push(display, hasOutput(captured, RenderOutput::Display));
     for (auto* target : {&targets_.colorAlpha, &targets_.depth}) {
         if (!target->resource.image) {
             continue;
         }
         const auto plane = target == &targets_.depth ? RenderOutput::Depth : RenderOutput::FloatColorAlpha;
-        makeReadable(command, target->resource.image, hasOutput(captured, plane));
+        push(target->resource.image, hasOutput(captured, plane));
     }
     if (hasOutput(captured, RenderOutput::Normals)) {
-        makeReadable(command, targets_.normals.resource.image, true);
+        push(targets_.normals.resource.image, true);
     }
+    nativeImageBarriers(
+        command, srcStages, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, std::span(barriers).first(count));
 }
 
 void NativeFrameOutput::completeSubmission() {

@@ -223,12 +223,15 @@ bool NativeRasterizer::prepare(const FrameState& frame,
         }
         tiler_->reserve(frame, targetCount, targets_.hasNormals());
     } catch (const VulkanError& error) {
+        tiler_.reset();
         if (!nativeAllocationFailed(error)) {
             throw;
         }
-        tiler_.reset();
         rejectedTile_ = configuration;
         return false;
+    } catch (...) {
+        tiler_.reset();
+        throw;
     }
     rejectedTile_.reset();
     return created;
@@ -270,6 +273,12 @@ void NativeRasterizer::recordTelemetry(VkCommandBuffer command) {
 void NativeRasterizer::readTelemetry(bool diagnostics) {
     if (tiler_) {
         tiler_->readTelemetry(diagnostics);
+    }
+}
+
+void NativeRasterizer::clearTileDiagnostics() {
+    if (tiler_) {
+        tiler_->clearDiagnostics();
     }
 }
 

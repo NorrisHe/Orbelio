@@ -7,7 +7,7 @@
 namespace orbelio {
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr auto fenceWaitNs = std::numeric_limits<std::uint64_t>::max();
+constexpr auto fenceWaitNs = 15'000'000'000ULL;
 
 double milliseconds(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -137,8 +137,10 @@ void NativeFrameCommands::readTileTimings(BackendStats& stats,
                            phases[2],
                            phases[3],
                            frame[std::to_underlying(Stamp::BinningEnd)]};
+    const auto halfRange = (timestampMask_ >> 1) + 1;
     const auto interval = [&](std::size_t i) {
-        return double((ticks[i + 1] - ticks[i]) & timestampMask_) * timestampPeriod_ / 1'000'000.;
+        const auto diff = (ticks[i + 1] - ticks[i]) & timestampMask_;
+        return diff >= halfRange ? 0.0 : double(diff) * timestampPeriod_ / 1'000'000.;
     };
     stats.tileStageTimings =
         TileStageTimings{interval(0), interval(1), interval(2), interval(3), interval(4)};
@@ -165,14 +167,18 @@ void NativeFrameCommands::readTimestamps(const FrameState& state,
     if (tiled && captured) {
         readTileTimings(report.backend, values);
     }
+    const auto halfRange = (timestampMask_ >> 1) + 1;
     const auto interval = [&](Stamp begin, Stamp end) {
-        const auto ticks = values[std::to_underlying(end)] - values[std::to_underlying(begin)];
-        return double(ticks & timestampMask_) * timestampPeriod_ / 1'000'000.;
+        const auto ticks =
+            (values[std::to_underlying(end)] - values[std::to_underlying(begin)]) & timestampMask_;
+        return ticks >= halfRange ? 0.0 : double(ticks) * timestampPeriod_ / 1'000'000.;
     };
-    const auto shadingMs = interval(Stamp::ProjectionEnd, Stamp::ShadingEnd);
-    const auto binningMs = interval(Stamp::SortEnd, Stamp::BinningEnd);
+    const bool shaded =
+        state.renderSettings.separateShading && state.renderSettings.attributeView == AttributeView::Normal;
+    const auto shadingMs = shaded ? interval(Stamp::ProjectionEnd, Stamp::ShadingEnd) : 0.0;
+    const auto binningMs = tiled ? interval(Stamp::SortEnd, Stamp::BinningEnd) : 0.0;
     frame.projectionGpuMs = interval(Stamp::ProjectionBegin, Stamp::ProjectionEnd);
-    if (state.renderSettings.separateShading && state.renderSettings.attributeView == AttributeView::Normal) {
+    if (shaded) {
         frame.shadingGpuMs = shadingMs;
     }
     frame.sortingGpuMs = interval(Stamp::ShadingEnd, Stamp::SortEnd);

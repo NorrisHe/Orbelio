@@ -36,6 +36,7 @@ public:
                 bool diagnostics);
     void recordTelemetry(VkCommandBuffer command);
     void readTelemetry(bool diagnostics);
+    void clearTileDiagnostics();
     void fillStats(const FrameState& frame, BackendStats& stats) const;
     std::size_t sortingBytes() const;
     std::size_t telemetryBytes() const;
