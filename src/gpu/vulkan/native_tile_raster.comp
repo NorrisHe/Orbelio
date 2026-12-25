@@ -1,5 +1,6 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_ballot : require
 #ifdef TILE_MACRO_DIAGNOSTICS
 #define TILE_MACRO
 #define TILE_DIAGNOSTICS
@@ -84,7 +85,11 @@ void main() {
 #endif
     }
     barrier();
-    if (done) atomicAdd(finished,1);
+    uvec4 initialDoneMask = subgroupBallot(done);
+    if (subgroupElect()) {
+        uint initialDoneCount = subgroupBallotBitCount(initialDoneMask);
+        if (initialDoneCount > 0u) atomicAdd(finished, initialDoneCount);
+    }
     barrier();
     precise vec3 rgb = vec3(0);
     precise float transmittance = 1;
@@ -144,6 +149,7 @@ void main() {
         }
         barrier();
 #endif
+        bool wasDone = done;
         if (!done) {
             for (uint i=0; i<size; ++i) {
 #ifdef TILE_DIAGNOSTICS
@@ -170,10 +176,14 @@ void main() {
                 // Preserve float and HDR outputs: terminate only when the remaining weight is zero.
                 if (transmittance==0) {
                     done=true;
-                    atomicAdd(finished,1);
                     break;
                 }
             }
+        }
+        uvec4 newlyDoneMask = subgroupBallot(!wasDone && done);
+        if (subgroupElect()) {
+            uint newlyDoneCount = subgroupBallotBitCount(newlyDoneMask);
+            if (newlyDoneCount > 0u) atomicAdd(finished, newlyDoneCount);
         }
         barrier();
     }
