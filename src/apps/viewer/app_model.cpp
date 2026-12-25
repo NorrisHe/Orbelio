@@ -595,6 +595,9 @@ void AppModel::finishModelRead(const LoadRequest& request, SceneLoadResult resul
 }
 
 void AppModel::openFiles(const QList<QUrl>& urls) {
+    if (deviceLost_) {
+        return;
+    }
     if (urls.size() != 1 || !urls.front().isLocalFile()) {
         ++requestGeneration_;
         if (modelRead_) {

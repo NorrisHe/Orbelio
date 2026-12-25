@@ -64,7 +64,8 @@ private:
 
     void prepare() {
         if (!std::exchange(frameRequested_, false) || deviceLost_ ||
-            (failed_ && failedVersion_ == state_.sceneVersion && failedSettings_ == state_.renderSettings)) {
+            (failed_ && failedVersion_ == state_.sceneVersion && failedSettings_ == state_.renderSettings &&
+             failedWidth_ == state_.width && failedHeight_ == state_.height)) {
             return;
         }
         failed_ = false;
@@ -96,6 +97,8 @@ private:
         failed_ = true;
         failedVersion_ = state_.sceneVersion;
         failedSettings_ = state_.renderSettings;
+        failedWidth_ = state_.width;
+        failedHeight_ = state_.height;
         rendered_ = false;
         previousPresentation_.reset();
         if (renderer_) {
@@ -204,6 +207,8 @@ private:
     bool failed_ = false;
     std::uint64_t failedVersion_ = 0;
     RenderSettings failedSettings_;
+    std::uint32_t failedWidth_ = 0;
+    std::uint32_t failedHeight_ = 0;
 };
 } // namespace
 

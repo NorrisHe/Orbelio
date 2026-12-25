@@ -24,7 +24,6 @@ class GaussianEditor final : public QObject {
     Q_PROPERTY(QPointF pivot READ pivot NOTIFY changed)
     Q_PROPERTY(bool dragging READ dragging NOTIFY changed)
     Q_PROPERTY(int dragAxis READ dragAxis NOTIFY changed)
-    Q_PROPERTY(bool dragSnapping READ dragSnapping NOTIFY changed)
     Q_PROPERTY(QString dragReadout READ dragReadout NOTIFY changed)
     Q_PROPERTY(QVariantMap dragHud READ dragHud NOTIFY changed)
     Q_PROPERTY(bool canRestoreVisibility READ canRestoreVisibility NOTIFY changed)
@@ -55,8 +54,6 @@ public:
     bool dragging() const { return drag_.has_value(); }
 
     int dragAxis() const { return drag_ ? drag_->axis : -1; }
-
-    bool dragSnapping() const { return drag_ ? drag_->snapping : false; }
 
     QString dragReadout() const;
     QVariantMap dragHud() const;
@@ -98,7 +95,6 @@ public:
     Q_INVOKABLE void redo();
     Q_INVOKABLE bool beginDrag(int kind, QPointF location, int axis = -1);
     Q_INVOKABLE void updateDrag(QPointF location);
-    Q_INVOKABLE void setDragAxis(int axis);
     Q_INVOKABLE void toggleDragAxis(int axis);
     Q_INVOKABLE void setDragSnap(bool enabled);
     Q_INVOKABLE void finishDrag(QPointF location);
@@ -136,6 +132,7 @@ private:
     void cancelPending();
     FrameState frame() const;
     bool selectionIsCurrent() const;
+    bool selectVisible(bool invert);
     bool transformSelection(GaussianTransform delta, bool aroundCentroid);
     bool changeOpacity(std::optional<float> opacity);
     bool changeShCoefficient(int index, std::optional<std::array<float, 3>> value);

@@ -75,14 +75,9 @@ private:
     void ensurePreviewCache(std::size_t bound);
     const GaussianTransform* transformFor(std::size_t source) const;
     std::optional<GaussianTransform> effectiveTransformFor(std::size_t source) const;
-    std::optional<std::array<float, 3>> effectiveDcOverrideFor(std::size_t source,
-                                                               const GaussianTransform* edit) const;
     void packPosition(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
     void packOrientation(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
-    void packHarmonics(std::byte* output,
-                       std::size_t source,
-                       const GaussianTransform* edit,
-                       const std::array<float, 3>* dcOverride = nullptr) const;
+    void packHarmonics(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
     void packUpload(std::size_t first, std::size_t end);
     void copyPage(VkCommandBuffer command, std::size_t first, std::size_t batch, std::size_t end) const;
     void destroyPage(Page& page);
