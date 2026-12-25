@@ -27,6 +27,11 @@ public:
         previewVersion_ = sceneVersion_;
     }
 
+    void setDragPreview(std::optional<GaussianDragPreview> preview) {
+        dragPreview_ = std::move(preview);
+        dragPreviewVersion_ = sceneVersion_;
+    }
+
     std::optional<double> editScope() const { return fdu4d_ ? std::nullopt : sequenceTime_; }
 
     std::optional<double> selectionScope() const { return sequenceIsTracked_ ? std::nullopt : editScope(); }
@@ -161,6 +166,21 @@ public:
         return captureRequestId_;
     }
 
+    CameraState fittedCamera() const {
+        auto next = camera_;
+        if (spatial()) {
+            next.fit(spatial()->center, spatial()->radius);
+        }
+        return next;
+    }
+
+    CameraState resetCameraState() const {
+        CameraState next;
+        next.reset(spatial() ? spatial()->center : std::array<float, 3>{},
+                   spatial() ? spatial()->radius : 1.f);
+        return next;
+    }
+
     void fitCamera() {
         if (spatial()) {
             camera_.fit(spatial()->center, spatial()->radius);
@@ -194,6 +214,8 @@ public:
                 .transforms = previewTransforms_ && previewVersion_ == sceneVersion_ ? previewTransforms_
                                                                                      : layer.transforms,
                 .crop = layer.crop,
+                .dragPreview =
+                    dragPreview_ && dragPreviewVersion_ == sceneVersion_ ? dragPreview_ : std::nullopt,
                 .sequenceIsTracked = sequenceIsTracked_};
     }
 
@@ -212,5 +234,7 @@ private:
     std::shared_ptr<const GaussianEditDocument> edits_;
     std::shared_ptr<const GaussianTransforms> previewTransforms_;
     std::uint64_t previewVersion_ = 0;
+    std::optional<GaussianDragPreview> dragPreview_;
+    std::uint64_t dragPreviewVersion_ = 0;
 };
 }

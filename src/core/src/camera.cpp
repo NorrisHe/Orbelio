@@ -166,9 +166,14 @@ void CameraState::orbit(float yawDeltaDegrees, float pitchDeltaDegrees) {
     }
 }
 
-void CameraState::moveLocal(float right, float up, float forward, float seconds, bool fast) {
+void CameraState::moveLocal(float right,
+                            float up,
+                            float forward,
+                            float seconds,
+                            bool fast,
+                            float speedMultiplier) {
     if (!freeFlight || !std::isfinite(right) || !std::isfinite(up) || !std::isfinite(forward) ||
-        !std::isfinite(seconds) || seconds <= 0) {
+        !std::isfinite(seconds) || seconds <= 0 || !std::isfinite(speedMultiplier) || speedMultiplier <= 0) {
         return;
     }
     const auto basis = cameraBasis(*this);
@@ -180,8 +185,9 @@ void CameraState::moveLocal(float right, float up, float forward, float seconds,
     if (length == 0 || !std::isfinite(length)) {
         return;
     }
+    const float multiplier = std::clamp(speedMultiplier, .01f, 100.f);
     const float step = sceneRadius * std::clamp(seconds, 0.f, maximumMovementSeconds) *
-                       (fast ? fastMovementFactor : 1.f) / std::max(1.f, length);
+                       (fast ? fastMovementFactor : 1.f) * multiplier / std::max(1.f, length);
     auto next = target;
     for (std::size_t axis = 0; axis < target.size(); ++axis) {
         next[axis] += step * direction[axis];

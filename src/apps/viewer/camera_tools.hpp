@@ -6,6 +6,8 @@
 #include <QUrl>
 #include <QStringList>
 #include <functional>
+#include <optional>
+#include <stop_token>
 
 namespace orbelio {
 QByteArray cameraDocument(const CameraState& camera, std::uint32_t width, std::uint32_t height);
@@ -34,10 +36,12 @@ public:
     Q_INVOKABLE void removeBookmark(int index);
     Q_INVOKABLE void exportCamera(const QUrl& destination);
     Q_INVOKABLE void saveScreenshot(const QUrl& destination);
+    Q_INVOKABLE void focusPointAt(double normalizedX, double normalizedY);
     void acceptFrame(const FrameReport& report, const QString& error);
     void sceneChanged();
 Q_SIGNALS:
     void changed();
+    void focusPointMissed();
 
 private:
     void finishWrite(QString error);
@@ -65,5 +69,7 @@ private:
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
     QTimer captureTimeout_;
+    std::optional<std::stop_source> focusPick_;
+    std::uint64_t focusRequest_ = 0;
 };
 }

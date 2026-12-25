@@ -828,6 +828,11 @@ void playbackRateLoopRangeAndFailureReset() {
     fixture.read();
     require(!player.error().isEmpty() && std::abs(player.requestedTime() - player.frameTime()) < 1e-6,
             "Failed PLY seek did not reset requestedTime to displayed frameTime");
+
+    // cachedRanges and frameIndexAt expose accurate cache segments and nearest frame index.
+    require(player.frameIndexAt(0.0) == 0 && player.frameIndexAt(1.0) == 10 &&
+                !player.cachedRanges().isEmpty(),
+            "frameIndexAt or cachedRanges failed on active sequence");
 }
 }
 

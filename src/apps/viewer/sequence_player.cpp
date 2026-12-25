@@ -78,6 +78,7 @@ void SequencePlayer::clear() {
     previewFirstVisibleMs_ = RollingMetric{};
     targetReadyMs_ = RollingMetric{};
     loadMetrics_.clear();
+    cachedRanges_.clear();
     lastCompletedSeek_.clear();
     requestedTime_ = 0;
     playbackRate_ = 1.0;
@@ -681,6 +682,45 @@ void SequencePlayer::cache(std::size_t index, std::shared_ptr<const StaticScene>
     }
     cache_[index] = {std::move(scene), ++useSerial_};
     cacheBytes_ += bytes;
+    rebuildCachedRanges();
+}
+
+int SequencePlayer::frameIndexAt(double seconds) const {
+    if (!active() || !std::isfinite(seconds)) {
+        return -1;
+    }
+    if (fdu4d_) {
+        return int(fdu4d_->sampleAt(fdu4d_->clampTime(seconds)));
+    }
+    return int(sequence_->frameAt(sequence_->clampTime(seconds)));
+}
+
+void SequencePlayer::rebuildCachedRanges() {
+    cachedRanges_.clear();
+    if (!sequence_ || sequence_->frames.empty() || cache_.empty()) {
+        return;
+    }
+    const double start = startTime();
+    const double span = endTime() - start;
+    if (!(span > 0.) || !std::isfinite(span)) {
+        cachedRanges_.append(QVariantMap{{"start", 0.}, {"end", 1.}});
+        return;
+    }
+    const auto& frames = sequence_->frames;
+    auto it = cache_.begin();
+    while (it != cache_.end()) {
+        const std::size_t first = it->first;
+        std::size_t last = first;
+        ++it;
+        while (it != cache_.end() && it->first == last + 1) {
+            last = it->first;
+            ++it;
+        }
+        const double rangeStart = std::clamp((frames[first].timestampSeconds - start) / span, 0., 1.);
+        const double endTimeValue = last + 1 < frames.size() ? frames[last + 1].timestampSeconds : endTime();
+        const double rangeEnd = std::clamp((endTimeValue - start) / span, rangeStart, 1.);
+        cachedRanges_.append(QVariantMap{{"start", rangeStart}, {"end", rangeEnd}});
+    }
 }
 
 SequencePlayer::FrameAcceptance SequencePlayer::acceptFrame(const FrameStats& frame, const QString& error) {
@@ -764,6 +804,7 @@ void SequencePlayer::evict(std::map<std::size_t, CacheEntry>::iterator entry) {
     cacheBytes_ -= entry->second.scene->memory.bytes();
     cache_.erase(entry);
     ++cacheEvictions_;
+    rebuildCachedRanges();
 }
 
 void SequencePlayer::beginSeek(double time, std::size_t index, bool retry) {

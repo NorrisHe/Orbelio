@@ -1,8 +1,10 @@
 #include "app_model.hpp"
 #include "gaussian_edit_file.hpp"
 #include "opening_camera.hpp"
-#include <QPointer>
+#include <QDir>
 #include <QFileInfo>
+#include <QPointer>
+#include <QSettings>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -14,13 +16,29 @@ using Clock = std::chrono::steady_clock;
 constexpr auto uiRefreshInterval = std::chrono::milliseconds(250);
 constexpr double mebibyte = 1048576.;
 constexpr double millisecondsPerSecond = 1000.;
+constexpr int maximumRecentFiles = 10;
 
 QString mebibytes(std::size_t bytes) { return QString::number(double(bytes) / mebibyte, 'f', 2) + " MiB"; }
+
+QString canonicalRecentPath(const QString& path) {
+    const QFileInfo info(path);
+    const auto canonical = info.canonicalFilePath();
+    return canonical.isEmpty() ? info.absoluteFilePath() : canonical;
+}
+
+bool sameRecentPath(const QString& first, const QString& second) {
+#ifdef Q_OS_WIN
+    return first.compare(second, Qt::CaseInsensitive) == 0;
+#else
+    return first == second;
+#endif
+}
 } // namespace
 
 AppModel::AppModel(SceneLoader& sceneLoader, ViewportState& viewport, BytePool& cpuPool)
     : sceneLoader_(sceneLoader), viewport_(viewport), cpuPool_(cpuPool),
       sequencePlayer_(sceneLoader, viewport, this) {
+    loadRecentFiles();
     connect(&sequencePlayer_, &SequencePlayer::frameRequested, this, &AppModel::frameRequested);
     connect(&sequencePlayer_, &SequencePlayer::frameRequested, this, &AppModel::changed);
     connect(this, &AppModel::sceneChanged, this, &AppModel::inspectorChanged);
@@ -109,7 +127,109 @@ bool AppModel::exportGaussianPly(const QUrl& destination) {
 }
 
 QString AppModel::modelName() const {
-    return modelPath_.isEmpty() ? QStringLiteral("No model") : QFileInfo(modelPath_).fileName();
+    return modelPath_.isEmpty() ? QStringLiteral("未加载模型") : QFileInfo(modelPath_).fileName();
+}
+
+QVariantList AppModel::recentFiles() const {
+    QVariantList result;
+    result.reserve(recentFiles_.size());
+    for (const auto& path : recentFiles_) {
+        const QFileInfo info(path);
+        result.append(QVariantMap{{"path", path},
+                                  {"name", info.fileName()},
+                                  {"directory", QDir::toNativeSeparators(info.absolutePath())}});
+    }
+    return result;
+}
+
+void AppModel::loadRecentFiles() {
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "Orbelio", "Viewer");
+    settings.setFallbacksEnabled(false);
+    const auto stored = settings.value("recentFiles/paths").toStringList();
+    QStringList cleaned;
+    for (const auto& raw : stored) {
+        if (raw.isEmpty() || raw.startsWith(":/") || !QFileInfo::exists(raw)) {
+            continue;
+        }
+        const auto normalized = canonicalRecentPath(raw);
+        const bool duplicate = std::ranges::any_of(
+            cleaned, [&](const QString& existing) { return sameRecentPath(existing, normalized); });
+        if (!duplicate) {
+            cleaned.append(normalized);
+            if (cleaned.size() >= maximumRecentFiles) {
+                break;
+            }
+        }
+    }
+    recentFiles_ = std::move(cleaned);
+}
+
+void AppModel::saveRecentFiles() const {
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "Orbelio", "Viewer");
+    settings.setFallbacksEnabled(false);
+    if (recentFiles_.isEmpty()) {
+        settings.remove("recentFiles/paths");
+    } else {
+        settings.setValue("recentFiles/paths", recentFiles_);
+    }
+}
+
+void AppModel::recordRecentFile(const QString& path) {
+    if (path.isEmpty() || path.startsWith(":/")) {
+        return;
+    }
+    const auto normalized = canonicalRecentPath(path);
+    if (normalized.isEmpty()) {
+        return;
+    }
+    QStringList updated;
+    updated.append(normalized);
+    for (const auto& existing : recentFiles_) {
+        if (!sameRecentPath(existing, normalized)) {
+            updated.append(existing);
+            if (updated.size() >= maximumRecentFiles) {
+                break;
+            }
+        }
+    }
+    if (updated != recentFiles_) {
+        recentFiles_ = std::move(updated);
+        saveRecentFiles();
+        Q_EMIT recentFilesChanged();
+    }
+}
+
+void AppModel::openRecentFile(const QString& path) {
+    if (path.isEmpty()) {
+        return;
+    }
+    loadModel(path);
+}
+
+void AppModel::removeRecentFile(const QString& path) {
+    const auto normalized = canonicalRecentPath(path);
+    const auto previousSize = recentFiles_.size();
+    recentFiles_.erase(std::remove_if(recentFiles_.begin(),
+                                      recentFiles_.end(),
+                                      [&](const QString& existing) {
+                                          return sameRecentPath(existing, path) ||
+                                                 (!normalized.isEmpty() &&
+                                                  sameRecentPath(existing, normalized));
+                                      }),
+                       recentFiles_.end());
+    if (recentFiles_.size() != previousSize) {
+        saveRecentFiles();
+        Q_EMIT recentFilesChanged();
+    }
+}
+
+void AppModel::clearRecentFiles() {
+    if (recentFiles_.isEmpty()) {
+        return;
+    }
+    recentFiles_.clear();
+    saveRecentFiles();
+    Q_EMIT recentFilesChanged();
 }
 
 QVariantMap AppModel::inspector() const {
@@ -325,6 +445,8 @@ void AppModel::failModelLoad(QString error) {
     pendingRequest_.reset();
     uploadPendingVersion_.reset();
     pendingSequence_.reset();
+    loadingFileName_.clear();
+    uploadProgress_ = -1.;
     restoreLastScene();
     loadState_ = LoadState::Error;
     ioStatus_ = "Model error: " + error;
@@ -425,9 +547,11 @@ void AppModel::loadModel(const QString& path, bool allowRelated) {
     }
     pendingRequest_ = LoadRequest{++requestGeneration_, path, allowRelated};
     uploadPendingVersion_.reset();
+    loadingFileName_ = QFileInfo(path).fileName();
+    uploadProgress_ = -1.;
     loadState_ = LoadState::Loading;
-    ioStatus_ = modelRead_ ? "Waiting to load " + QFileInfo(path).fileName() + "..."
-                           : "Loading " + QFileInfo(path).fileName() + "...";
+    ioStatus_ =
+        modelRead_ ? "Waiting to load " + loadingFileName_ + "..." : "Loading " + loadingFileName_ + "...";
     dispatchPendingRequest();
     Q_EMIT changed();
 }
@@ -494,6 +618,8 @@ void AppModel::unloadModel() {
     previousScene_.reset();
     viewport_.setScene({});
     modelPath_.clear();
+    loadingFileName_.clear();
+    uploadProgress_ = -1.;
     savedGaussianEdits_.reset();
     gaussianEditStatus_.clear();
     hasSavedOpeningCamera_ = false;
@@ -518,6 +644,8 @@ bool AppModel::cancelModelLoad(std::uint64_t generation) {
     pendingRequest_.reset();
     uploadPendingVersion_.reset();
     pendingSequence_.reset();
+    loadingFileName_.clear();
+    uploadProgress_ = -1.;
     restoreLastScene();
     loadState_ = viewport_.hasScene() ? LoadState::Ready : LoadState::Empty;
     ioStatus_ = "Model load cancelled";
@@ -535,7 +663,10 @@ bool AppModel::finishSceneUpload(const FrameStats& frame) {
     }
     uploadPendingVersion_.reset();
     previousScene_.reset();
+    loadingFileName_.clear();
+    uploadProgress_ = -1.;
     loadState_ = LoadState::Ready;
+    recordRecentFile(modelPath_);
     resetAttributeRanges();
     if (frame.reducedPlyPreview) {
         ioStatus_ =
@@ -694,6 +825,8 @@ void AppModel::acceptFrame(const FrameReport& report, const QString& error) {
         }
         uploadPendingVersion_.reset();
         pendingSequence_.reset();
+        loadingFileName_.clear();
+        uploadProgress_ = -1.;
         restoreLastScene();
         loadState_ = LoadState::Error;
         ioStatus_ = "Render error: " + error;
@@ -704,6 +837,11 @@ void AppModel::acceptFrame(const FrameReport& report, const QString& error) {
     if (sequenceFrame != SequencePlayer::FrameAcceptance::Committed &&
         frame.sceneVersion != viewport_.sceneVersion()) {
         return;
+    }
+    if (uploadPendingVersion_ && *uploadPendingVersion_ == frame.sceneVersion &&
+        frame.budgetedGaussians > 0) {
+        uploadProgress_ =
+            std::clamp(double(frame.submittedGaussians) / double(frame.budgetedGaussians), 0., 1.);
     }
     const bool sceneBecameReady = finishSceneUpload(frame);
     if (gaussianEditor_) {

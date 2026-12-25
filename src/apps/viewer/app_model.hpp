@@ -30,8 +30,11 @@ class AppModel final : public QObject {
     Q_PROPERTY(double attributeMaximum READ attributeMaximum NOTIFY renderSettingsChanged)
     Q_PROPERTY(QString loadState READ loadState NOTIFY changed)
     Q_PROPERTY(bool loading READ isLoading NOTIFY changed)
+    Q_PROPERTY(QString loadingFileName READ loadingFileName NOTIFY changed)
+    Q_PROPERTY(double uploadProgress READ uploadProgress NOTIFY changed)
     Q_PROPERTY(bool hasScene READ hasScene NOTIFY changed)
     Q_PROPERTY(QString modelName READ modelName NOTIFY changed)
+    Q_PROPERTY(QVariantList recentFiles READ recentFiles NOTIFY recentFilesChanged)
     Q_PROPERTY(bool hasSavedOpeningCamera READ hasSavedOpeningCamera NOTIFY changed)
     Q_PROPERTY(QObject* timeline READ timeline CONSTANT)
     Q_PROPERTY(orbelio::GaussianEditor* gaussianEditor READ gaussianEditor CONSTANT)
@@ -73,9 +76,14 @@ public:
 
     bool isLoading() const { return loadState_ == LoadState::Loading; }
 
+    QString loadingFileName() const { return loadingFileName_; }
+
+    double uploadProgress() const { return uploadProgress_; }
+
     bool hasScene() const { return viewport_.hasScene(); }
 
     QString modelName() const;
+    QVariantList recentFiles() const;
 
     QString modelPath() const { return modelPath_; }
 
@@ -108,7 +116,13 @@ public:
     RenderFailure lastRenderFailure() const { return lastRenderFailure_; }
 
     bool cancelModelLoad(std::uint64_t generation);
+
+    Q_INVOKABLE bool cancelCurrentLoad() { return cancelModelLoad(requestGeneration_); }
+
     Q_INVOKABLE void openFiles(const QList<QUrl>& urls);
+    Q_INVOKABLE void openRecentFile(const QString& path);
+    Q_INVOKABLE void removeRecentFile(const QString& path);
+    Q_INVOKABLE void clearRecentFiles();
     Q_INVOKABLE void unloadModel();
     Q_INVOKABLE void dismissError();
     Q_INVOKABLE bool saveOpeningCamera();
@@ -127,6 +141,7 @@ Q_SIGNALS:
     void sceneCommitted();
     void inspectorChanged();
     void changed();
+    void recentFilesChanged();
     void frameRequested();
     void renderSettingsChanged();
 
@@ -161,6 +176,9 @@ private:
     void addMemoryCeilingRows(QVariantMap& rows) const;
     void addCpuMemoryRows(QVariantMap& rows) const;
     void refreshCpuResourceRows();
+    void loadRecentFiles();
+    void saveRecentFiles() const;
+    void recordRecentFile(const QString& path);
 
     std::map<std::string, RollingMetric, std::less<>> metrics_;
     std::chrono::steady_clock::time_point lastUiRefresh_{};
@@ -168,6 +186,9 @@ private:
     QString gpuName_;
     QString ioStatus_ = "Idle";
     QString modelPath_;
+    QString loadingFileName_;
+    double uploadProgress_ = -1.;
+    QStringList recentFiles_;
     bool hasSavedOpeningCamera_ = false;
     LoadState loadState_ = LoadState::Empty;
     std::uint64_t requestGeneration_ = 0;

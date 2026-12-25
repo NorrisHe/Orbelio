@@ -40,7 +40,12 @@ struct CameraState {
     void orbit(float yawDeltaDegrees, float pitchDeltaDegrees);
     void pan(float horizontalFraction, float verticalFraction);
     void zoom(float steps);
-    void moveLocal(float right, float up, float forward, float seconds, bool fast);
+    void moveLocal(float right,
+                   float up,
+                   float forward,
+                   float seconds,
+                   bool fast,
+                   float speedMultiplier = 1.f);
 };
 
 struct CameraView {

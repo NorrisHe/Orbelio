@@ -1,4 +1,5 @@
 #include <camera_tools.hpp>
+#include <orbelio/core/gaussian_selection.hpp>
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QImage>
@@ -241,6 +242,102 @@ void bookmarkRenameUpdateAndFocusBounds() {
     require(!fixture.bridge.focusBounds(2.0, 0.0, 0.0, 1.0, 1.0, 1.0),
             "ViewportBridge::focusBounds accepted inverted bounds");
 }
+
+void projectionFovStandardViewsFlySpeedAndTransitions() {
+    Fixture fixture;
+    // Perspective <-> Orthographic zoom preservation & FOV clamping
+    fixture.bridge.setFovDegrees(60.0);
+    require(std::abs(fixture.bridge.fovDegrees() - 60.0) < 1e-4, "setFovDegrees did not apply");
+    fixture.bridge.setFovDegrees(5.0);
+    require(std::abs(fixture.bridge.fovDegrees() - 15.0) < 1e-4, "setFovDegrees did not clamp lower bound");
+    fixture.bridge.setFovDegrees(170.0);
+    require(std::abs(fixture.bridge.fovDegrees() - 120.0) < 1e-4, "setFovDegrees did not clamp upper bound");
+    fixture.bridge.setFovDegrees(60.0);
+
+    const float initialDistance = fixture.state.camera().distance;
+    fixture.bridge.setOrthographic(true);
+    require(fixture.bridge.orthographic() &&
+                fixture.state.camera().projection == orbelio::CameraProjection::Orthographic,
+            "setOrthographic(true) did not switch to orthographic");
+    const float expectedSpan = 2.f * initialDistance * std::tan(60.f * 3.14159265f / 180.f * 0.5f);
+    require(std::abs(fixture.state.camera().orthographicSpan - expectedSpan) < 1e-3f,
+            "Orthographic span did not preserve apparent subject size");
+    fixture.bridge.setOrthographic(false);
+    require(!fixture.bridge.orthographic() &&
+                std::abs(fixture.state.camera().distance - initialDistance) < 1e-3f,
+            "Switching back to perspective did not preserve distance");
+
+    // 6 Standard views match right/down/forward basis (world up = -Y)
+    fixture.bridge.setStandardView(orbelio::ViewportBridge::Front, false);
+    auto view = orbelio::cameraView(fixture.state.camera(), 100, 100);
+    require(view.forward[2] < -0.99f, "Front view did not face -Z");
+    fixture.bridge.setStandardView(orbelio::ViewportBridge::Back, false);
+    view = orbelio::cameraView(fixture.state.camera(), 100, 100);
+    require(view.forward[2] > 0.99f, "Back view did not face +Z");
+    fixture.bridge.setStandardView(orbelio::ViewportBridge::Left, false);
+    view = orbelio::cameraView(fixture.state.camera(), 100, 100);
+    require(view.forward[0] < -0.99f && view.eye[0] > fixture.state.camera().target[0],
+            "Left view did not place eye on +X looking -X");
+    fixture.bridge.setStandardView(orbelio::ViewportBridge::Right, false);
+    view = orbelio::cameraView(fixture.state.camera(), 100, 100);
+    require(view.forward[0] > 0.99f && view.eye[0] < fixture.state.camera().target[0],
+            "Right view did not place eye on -X looking +X");
+    fixture.bridge.setStandardView(orbelio::ViewportBridge::Top, false);
+    view = orbelio::cameraView(fixture.state.camera(), 100, 100);
+    require(view.forward[1] > 0.99f && view.eye[1] < fixture.state.camera().target[1],
+            "Top view did not place eye on -Y (world up) looking +Y");
+    fixture.bridge.setStandardView(orbelio::ViewportBridge::Bottom, false);
+    view = orbelio::cameraView(fixture.state.camera(), 100, 100);
+    require(view.forward[1] < -0.99f && view.eye[1] > fixture.state.camera().target[1],
+            "Bottom view did not place eye on +Y looking -Y");
+
+    // Fly speed multiplier clamping & movement scaling
+    fixture.bridge.setFreeCamera(true);
+    fixture.bridge.adjustFlySpeed(5.0);
+    require(fixture.bridge.flySpeedMultiplier() > 1.5, "adjustFlySpeed did not increase speed");
+    fixture.bridge.setFlySpeedMultiplier(100.0);
+    require(std::abs(fixture.bridge.flySpeedMultiplier() - 16.0) < 1e-4,
+            "setFlySpeedMultiplier did not clamp upper bound");
+    fixture.bridge.resetFlySpeed();
+    require(std::abs(fixture.bridge.flySpeedMultiplier() - 1.0) < 1e-4, "resetFlySpeed failed");
+
+    // Smooth camera transition start & manual interruption
+    fixture.bridge.setCameraTransitionsEnabled(true);
+    fixture.bridge.setTransitionDurationMs(200);
+    fixture.bridge.setStandardView(orbelio::ViewportBridge::Front, false);
+    fixture.bridge.setStandardView(orbelio::ViewportBridge::Right, true);
+    require(fixture.bridge.cameraTransitioning(), "Animated view change did not start transition");
+    fixture.bridge.orbitCamera(1.f, 0.f);
+    require(!fixture.bridge.cameraTransitioning(), "Manual orbit did not interrupt active transition");
+    fixture.bridge.setCameraTransitionsEnabled(false);
+
+    // Async focusPointAt picks the centered Gaussian and focuses it
+    auto focusScene = std::make_shared<orbelio::StaticScene>();
+    focusScene->positions = {2.f, 0.f, 0.f};
+    focusScene->opacityLogits = {4.f};
+    focusScene->rotations = {1.f, 0.f, 0.f, 0.f};
+    focusScene->logScales = {0.f, 0.f, 0.f};
+    focusScene->sh0 = {0.f, 0.f, 0.f};
+    focusScene->center = {2.f, 0.f, 0.f};
+    focusScene->radius = 1.f;
+    fixture.state.setScene(focusScene);
+    orbelio::FrameReport readyReport{};
+    readyReport.frame.sceneVersion = fixture.state.sceneVersion();
+    readyReport.frame.viewportWidth = 200;
+    readyReport.frame.viewportHeight = 200;
+    fixture.tools->acceptFrame(readyReport, {});
+    fixture.state.panCamera(0.2f, 0.f);
+    const auto screenPos =
+        orbelio::gaussianViewportPosition(fixture.state.frame(0, 200, 200), {2.f, 0.f, 0.f});
+    require(screenPos.has_value(), "Test Gaussian was not projected inside viewport");
+    fixture.tools->focusPointAt((*screenPos)[0], (*screenPos)[1]);
+    fixture.worker.runOne();
+    fixture.completions.runOne();
+    require(std::abs(fixture.state.camera().target[0] - 2.f) < 1e-3f &&
+                std::abs(fixture.state.camera().target[1]) < 1e-3f &&
+                std::abs(fixture.state.camera().target[2]) < 1e-3f,
+            "focusPointAt did not focus the picked Gaussian center");
+}
 }
 
 int main(int argc, char** argv) {
@@ -254,6 +351,7 @@ int main(int argc, char** argv) {
         destroyedReceiverDropsCompletion();
         exportCameraRequiresReadyViewport();
         bookmarkRenameUpdateAndFocusBounds();
+        projectionFovStandardViewsFlySpeedAndTransitions();
         std::cout << "Camera bookmarks, deferred output, backpressure and receiver lifetime: PASS\n";
         return 0;
     } catch (const std::exception& error) {

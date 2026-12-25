@@ -40,7 +40,8 @@ public:
         if (!snapshotSerial_ || state.sceneVersion != state_.sceneVersion || state.camera != state_.camera ||
             state.renderSettings != state_.renderSettings ||
             state.timestampSeconds != state_.timestampSeconds || state.width != state_.width ||
-            state.height != state_.height) {
+            state.height != state_.height || state.transforms != state_.transforms ||
+            state.crop != state_.crop || state.dragPreview != state_.dragPreview) {
             snapshotSerial_ = publisher_ ? publisher_->nextSnapshotSerial() : 0;
         }
         state_ = state;

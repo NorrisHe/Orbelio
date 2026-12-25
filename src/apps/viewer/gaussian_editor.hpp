@@ -22,6 +22,10 @@ class GaussianEditor final : public QObject {
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(QPointF pivot READ pivot NOTIFY changed)
     Q_PROPERTY(bool dragging READ dragging NOTIFY changed)
+    Q_PROPERTY(int dragAxis READ dragAxis NOTIFY changed)
+    Q_PROPERTY(bool dragSnapping READ dragSnapping NOTIFY changed)
+    Q_PROPERTY(QString dragReadout READ dragReadout NOTIFY changed)
+    Q_PROPERTY(QVariantMap dragHud READ dragHud NOTIFY changed)
     Q_PROPERTY(bool canRestoreVisibility READ canRestoreVisibility NOTIFY changed)
     Q_PROPERTY(bool cropped READ cropped NOTIFY changed)
     Q_PROPERTY(QVariantMap selectionBounds READ selectionBounds NOTIFY changed)
@@ -46,6 +50,13 @@ public:
     QPointF pivot() const { return pivot_; }
 
     bool dragging() const { return drag_.has_value(); }
+
+    int dragAxis() const { return drag_ ? drag_->axis : -1; }
+
+    bool dragSnapping() const { return drag_ ? drag_->snapping : false; }
+
+    QString dragReadout() const;
+    QVariantMap dragHud() const;
 
     bool canRestoreVisibility() const;
 
@@ -80,10 +91,15 @@ public:
     Q_INVOKABLE bool clearCrop();
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
-    Q_INVOKABLE bool beginDrag(int kind, QPointF location);
+    Q_INVOKABLE bool beginDrag(int kind, QPointF location, int axis = -1);
     Q_INVOKABLE void updateDrag(QPointF location);
+    Q_INVOKABLE void setDragAxis(int axis);
+    Q_INVOKABLE void toggleDragAxis(int axis);
+    Q_INVOKABLE void setDragSnap(bool enabled);
     Q_INVOKABLE void finishDrag(QPointF location);
     Q_INVOKABLE void cancelDrag();
+    Q_INVOKABLE void previewOpacity(double opacity);
+    Q_INVOKABLE void clearAttributePreview();
     void reset();
     void observeFrame(const FrameStats& frame);
     using Content = ViewportState::ContentSnapshot;
@@ -146,19 +162,29 @@ private:
     };
 
     struct Drag {
-        int kind;
-        std::uint64_t sceneVersion;
+        int kind = 0;
+        int axis = -1;
+        bool snapping = false;
+        std::uint64_t sceneVersion = 0;
         QPointF start;
+        QPointF lastLocation;
         QPointF anchor;
         CameraView camera;
-        std::uint32_t width;
-        std::uint32_t height;
-        std::array<float, 3> centroid;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        float sceneRadius = 1.f;
+        std::array<float, 3> centroid{};
+        float minBaseLogScale = 0.f;
+        float maxBaseLogScale = 0.f;
+        std::shared_ptr<const std::vector<std::size_t>> selectedIds;
         std::shared_ptr<const GaussianTransforms> before;
-        std::shared_ptr<const GaussianTransforms> after;
         GaussianTransform delta;
+        std::array<float, 3> displayTranslation{};
+        float displayAngleDegrees = 0.f;
+        float displayScaleFactor = 1.f;
     };
 
+    void recomputeDrag();
     void publish();
 
     ViewportState& viewport_;
@@ -177,6 +203,8 @@ private:
     std::optional<CenterBounds> selectionBounds_;
     std::uint64_t centroidVersion_ = 0;
     std::optional<Drag> drag_;
+    bool attributePreviewActive_ = false;
+    std::uint64_t previewSerial_ = 0;
     QString error_;
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
