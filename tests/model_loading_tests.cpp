@@ -208,11 +208,13 @@ void selectionTracksPlyFrameAndKeepsFduIdentity() {
     const auto gestureEnd = gestureStart + QPointF(.1, 0);
     require(editor.beginDrag(0, gestureStart), "Could not start an FDU translation handle");
     editor.updateDrag(gestureEnd);
-    require(viewport.frame(0, 100, 100).transforms != committed &&
+    require(viewport.frame(0, 100, 100).dragPreview.has_value() &&
                 viewport.transforms(std::nullopt) == committed,
             "Drag preview changed the committed FDU edit document");
     viewport.setFduTime(.25);
-    require(viewport.frame(0, 100, 100).transforms == committed, "Preview leaked into a different FDU time");
+    require(!viewport.frame(0, 100, 100).dragPreview.has_value() &&
+                viewport.frame(0, 100, 100).transforms == committed,
+            "Preview leaked into a different FDU time");
     editor.finishDrag(gestureEnd);
     require(!editor.dragging() && viewport.transforms(std::nullopt) == committed,
             "FDU seek allowed a stale gesture to commit");
@@ -992,6 +994,72 @@ void selectionSuppressInvertAndDismissError() {
     require(fixture.model->loadState() == "Ready" && fixture.model->hasScene(),
             "dismissError did not restore Ready state on preserved scene");
 }
+
+void recentFilesCancelLoadAndDragPreviewConstraints() {
+    {
+        Fixture fixture;
+        fixture.model->clearRecentFiles();
+        fixture.loadReady(guitarPath);
+        require(fixture.model->recentFiles().size() == 1 &&
+                    fixture.model->recentFiles().first().toMap()["name"].toString() ==
+                        QFileInfo(guitarPath).fileName(),
+                "Successful local load did not record a recent file");
+        // Bundled :/ resource paths must not enter recent files.
+        fixture.loadReady(bikerPath);
+        require(fixture.model->recentFiles().size() == 2 &&
+                    fixture.model->recentFiles().first().toMap()["name"].toString() ==
+                        QFileInfo(bikerPath).fileName(),
+                "Second load did not prepend to recent files");
+        // Cancel an in-flight load while preserving active scene.
+        fixture.model->loadModel(guitarPath);
+        require(fixture.model->isLoading() &&
+                    fixture.model->loadingFileName() == QFileInfo(guitarPath).fileName(),
+                "Loading state did not publish loadingFileName");
+        require(fixture.model->cancelCurrentLoad() && !fixture.model->isLoading() &&
+                    fixture.model->loadState() == "Ready" && fixture.model->hasScene(),
+                "cancelCurrentLoad did not cancel pending load and keep active scene");
+        fixture.completeRead();
+        require(fixture.model->hasScene() && fixture.model->loadingFileName().isEmpty(),
+                "Cancelled late completion corrupted active scene");
+    }
+    {
+        // Recent files persist across AppModel instances and can be removed/cleared.
+        Fixture reloaded;
+        require(reloaded.model->recentFiles().size() == 2,
+                "Recent files did not persist across AppModel instances");
+        reloaded.model->removeRecentFile(bikerPath);
+        require(reloaded.model->recentFiles().size() == 1, "removeRecentFile failed");
+        reloaded.model->clearRecentFiles();
+        require(reloaded.model->recentFiles().isEmpty(), "clearRecentFiles failed");
+
+        // Drag preview uses zero-copy FrameState::dragPreview and supports axis lock + snapping.
+        reloaded.model->installGaussianEditor(reloaded.worker, reloaded.completions);
+        auto* editor = reloaded.model->gaussianEditor();
+        reloaded.loadReady(guitarPath);
+        orbelio::FrameStats stats{};
+        stats.sceneVersion = reloaded.viewport.sceneVersion();
+        stats.viewportWidth = 400;
+        stats.viewportHeight = 400;
+        editor->observeFrame(stats);
+        require(editor->invertSelection() && editor->count() > 0, "Could not select for drag test");
+        const auto pivot = editor->pivot();
+        require(editor->beginDrag(0, pivot) && editor->dragging(), "beginDrag failed");
+        editor->toggleDragAxis(0);
+        require(editor->dragAxis() == 0, "toggleDragAxis(0) did not lock X axis");
+        editor->setDragSnap(true);
+        editor->updateDrag(QPointF(pivot.x() + 0.15, pivot.y() + 0.1));
+        const auto previewFrame = reloaded.viewport.frame(0, 400, 400);
+        require(previewFrame.dragPreview.has_value() &&
+                    std::abs(previewFrame.dragPreview->delta.offset[1]) < 1e-6f &&
+                    std::abs(previewFrame.dragPreview->delta.offset[2]) < 1e-6f &&
+                    !editor->dragReadout().isEmpty() && !editor->canUndo(),
+                "Axis-locked drag preview did not constrain delta or polluted undo stack");
+        editor->finishDrag(QPointF(pivot.x() + 0.15, pivot.y() + 0.1));
+        require(!editor->dragging() && !reloaded.viewport.frame(0, 400, 400).dragPreview.has_value() &&
+                    editor->canUndo(),
+                "finishDrag did not clear dragPreview and commit edit");
+    }
+}
 }
 
 int main(int argc, char** argv) {
@@ -1022,6 +1090,7 @@ int main(int argc, char** argv) {
         deviceLossStopsPlaybackAndRejectsFurtherLoads();
         editEqualityAndResetSemantics();
         selectionSuppressInvertAndDismissError();
+        recentFilesCancelLoadAndDragPreviewConstraints();
         std::cout << "Model loading, coalescing, stale frames, budgets, recovery and shutdown: PASS\n";
         return 0;
     } catch (const std::exception& error) {

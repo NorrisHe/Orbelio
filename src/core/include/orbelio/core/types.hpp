@@ -50,6 +50,16 @@ struct GaussianEditLayer {
 using GaussianEditDocument = std::map<std::optional<double>, GaussianEditLayer>;
 inline constexpr std::size_t gaussianEditPointLimit = 1'048'576;
 
+struct GaussianDragPreview {
+    std::shared_ptr<const std::vector<std::size_t>> indices;
+    GaussianTransform delta{};
+    std::optional<float> opacityOverride;
+    std::optional<std::array<float, 3>> baseColorDcOverride;
+    std::uint64_t serial = 0;
+
+    bool operator==(const GaussianDragPreview&) const = default;
+};
+
 struct FrameState {
     std::shared_ptr<const StaticScene> scene;
     std::shared_ptr<const Fdu4dScene> fdu4d;
@@ -64,6 +74,7 @@ struct FrameState {
     RenderSettings renderSettings;
     std::shared_ptr<const GaussianTransforms> transforms;
     std::shared_ptr<const GaussianCrop> crop;
+    std::optional<GaussianDragPreview> dragPreview;
     bool sequenceIsTracked = false;
 };
 

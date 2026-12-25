@@ -16,6 +16,16 @@ const std::array<float, 3>* overrideFor(const GaussianShOverrides* harmonics, un
     return it != harmonics->end() && it->index == index ? &it->value : nullptr;
 }
 
+GaussianTransform applyPreviewToBase(GaussianTransform base, const GaussianDragPreview& preview) {
+    if (preview.delta != GaussianTransform{}) {
+        base = composeGaussianTransform(std::move(base), preview.delta);
+    }
+    if (preview.opacityOverride) {
+        base.opacity = *preview.opacityOverride;
+    }
+    return base;
+}
+
 constexpr std::size_t positionBytes = 4 * sizeof(float);
 constexpr std::size_t orientationBytes = 8 * sizeof(float);
 constexpr auto previewSelectionSeconds = .25;
@@ -126,6 +136,7 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
     }
     const auto& settings = frame.renderSettings;
     transforms_ = frame.transforms;
+    dragPreview_ = frame.dragPreview;
     const bool plyPreview = frame.scene->sourceGaussians != 0;
     const auto nextBudget = nextTemporal.active() || plyPreview ? settings.gpuPreviewBytes : 0;
     const auto stride = positionBytes * (nextTemporal.active() ? 2 : 1) + orientationBytes +
@@ -175,6 +186,8 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
         temporal_ = nextTemporal;
         updatePreview(std::move(sources));
         updateCrop(frame.crop);
+        uploadedDragPreview_.reset();
+        clearPreviewCache();
         uploadedCount_ = 0;
         ++uploads_;
         return Change::Upload;
@@ -185,6 +198,8 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
         if (sources != previewSources_) {
             updatePreview(std::move(sources));
             updateCrop(frame.crop);
+            uploadedDragPreview_.reset();
+            clearPreviewCache();
             ++uploads_;
             return Change::Upload;
         }
@@ -193,7 +208,7 @@ NativeSceneUpload::Change NativeSceneUpload::select(const FrameState& frame,
         updateCrop(frame.crop);
         return Change::Edit;
     }
-    if (transforms_ != uploadedTransforms_) {
+    if (transforms_ != uploadedTransforms_ || dragPreview_ != uploadedDragPreview_) {
         return Change::Edit;
     }
     return timeChanged ? Change::Time : Change::None;
@@ -272,6 +287,90 @@ const GaussianTransform* NativeSceneUpload::transformFor(std::size_t source) con
     return it == transforms_->end() ? nullptr : &it->second;
 }
 
+std::optional<GaussianTransform> NativeSceneUpload::effectiveTransformFor(std::size_t source) const {
+    const auto* base = transformFor(source);
+    const bool inPreview = dragPreview_ && dragPreview_->indices &&
+                           std::ranges::binary_search(*dragPreview_->indices, sourceIndex(source));
+    if (!base && !inPreview) {
+        return std::nullopt;
+    }
+    if (!inPreview) {
+        return *base;
+    }
+    return applyPreviewToBase(base ? *base : GaussianTransform{}, *dragPreview_);
+}
+
+std::optional<std::array<float, 3>> NativeSceneUpload::effectiveDcOverrideFor(
+    std::size_t source,
+    const GaussianTransform* edit) const {
+    if (dragPreview_ && dragPreview_->indices && dragPreview_->baseColorDcOverride &&
+        std::ranges::binary_search(*dragPreview_->indices, sourceIndex(source))) {
+        return *dragPreview_->baseColorDcOverride;
+    }
+    if (edit) {
+        if (const auto* channel = overrideFor(edit->harmonics.get(), 0)) {
+            return *channel;
+        }
+    }
+    return std::nullopt;
+}
+
+void NativeSceneUpload::clearPreviewCache() {
+    previewSlots_.clear();
+    previewBaseTransforms_.clear();
+    previewEditIndices_.clear();
+    cachedPreviewIndices_.reset();
+    cachedPreviewBase_.reset();
+    cachedPreviewBound_ = 0;
+    activePreviewHotPath_ = false;
+}
+
+void NativeSceneUpload::ensurePreviewCache(std::size_t bound) {
+    if (!dragPreview_ || !dragPreview_->indices) {
+        clearPreviewCache();
+        return;
+    }
+    if (cachedPreviewIndices_ == dragPreview_->indices && cachedPreviewBase_ == transforms_ &&
+        cachedPreviewBound_ == bound) {
+        return;
+    }
+    previewSlots_.clear();
+    previewBaseTransforms_.clear();
+    const auto& ids = *dragPreview_->indices;
+    previewSlots_.reserve(ids.size());
+    previewBaseTransforms_.reserve(ids.size());
+    std::size_t lower = 0;
+    auto transformIt = transforms_ ? transforms_->begin() : GaussianTransforms::const_iterator{};
+    const auto transformEnd = transforms_ ? transforms_->end() : GaussianTransforms::const_iterator{};
+    for (const auto id : ids) {
+        auto upper = bound;
+        while (lower < upper) {
+            const auto middle = lower + (upper - lower) / 2;
+            if (sourceIndex(decodedIndex(middle)) < id) {
+                lower = middle + 1;
+            } else {
+                upper = middle;
+            }
+        }
+        if (lower == bound) {
+            break;
+        }
+        if (sourceIndex(decodedIndex(lower)) == id &&
+            (!limitedPreview() || pages_[lower / pageGaussians].ready)) {
+            while (transformIt != transformEnd && transformIt->first < id) {
+                ++transformIt;
+            }
+            previewSlots_.push_back(lower);
+            previewBaseTransforms_.push_back(transformIt != transformEnd && transformIt->first == id
+                                                 ? transformIt->second
+                                                 : GaussianTransform{});
+        }
+    }
+    cachedPreviewIndices_ = dragPreview_->indices;
+    cachedPreviewBase_ = transforms_;
+    cachedPreviewBound_ = bound;
+}
+
 void NativeSceneUpload::packPosition(std::byte* output,
                                      std::size_t source,
                                      const GaussianTransform* edit) const {
@@ -320,7 +419,8 @@ void NativeSceneUpload::packOrientation(std::byte* output,
 
 void NativeSceneUpload::packHarmonics(std::byte* output,
                                       std::size_t source,
-                                      const GaussianTransform* edit) const {
+                                      const GaussianTransform* edit,
+                                      const std::array<float, 3>* dcOverride) const {
     const auto baseBytes = (scene_->shRestCoefficients() + 1) * 3 * sizeof(float);
     std::memcpy(output, scene_->sh0.data() + source * 3, 3 * sizeof(float));
     if (scene_->shRestCoefficients()) {
@@ -334,6 +434,9 @@ void NativeSceneUpload::packHarmonics(std::byte* output,
                 std::memcpy(output + index * coefficientBytes, value.data(), coefficientBytes);
             }
         }
+    }
+    if (dcOverride) {
+        std::memcpy(output, dcOverride->data(), coefficientBytes);
     }
     if (temporal_.active()) {
         const auto temporalBytes = baseBytes * temporal_.degree;
@@ -367,13 +470,26 @@ std::size_t NativeSceneUpload::sourceIndex(std::size_t decoded) const {
 void NativeSceneUpload::packUpload(std::size_t first, std::size_t end) {
     const auto points = end - first;
     auto* bytes = static_cast<std::byte*>(staging_.mapped);
+    const bool hasPreview = dragPreview_ && dragPreview_->indices;
     for (std::size_t i = 0; i < points; ++i) {
         const auto source = decodedIndex(first + i);
-        const auto* edit = transformFor(source);
-        packPosition(bytes + i * positionStride(), source, edit);
-        packOrientation(bytes + points * positionStride() + i * orientationBytes, source, edit);
-        packHarmonics(
-            bytes + points * (positionStride() + orientationBytes) + i * harmonicStride(), source, edit);
+        if (!hasPreview) {
+            const auto* edit = transformFor(source);
+            packPosition(bytes + i * positionStride(), source, edit);
+            packOrientation(bytes + points * positionStride() + i * orientationBytes, source, edit);
+            packHarmonics(
+                bytes + points * (positionStride() + orientationBytes) + i * harmonicStride(), source, edit);
+        } else {
+            const auto edit = effectiveTransformFor(source);
+            const auto* editPtr = edit ? &*edit : nullptr;
+            const auto dcOverride = effectiveDcOverrideFor(source, editPtr);
+            packPosition(bytes + i * positionStride(), source, editPtr);
+            packOrientation(bytes + points * positionStride() + i * orientationBytes, source, editPtr);
+            packHarmonics(bytes + points * (positionStride() + orientationBytes) + i * harmonicStride(),
+                          source,
+                          editPtr,
+                          dcOverride ? &*dcOverride : nullptr);
+        }
     }
 }
 
@@ -453,15 +569,91 @@ void NativeSceneUpload::recordUpload(VkCommandBuffer command, std::size_t end) {
 void NativeSceneUpload::prepareEdits(std::size_t end) {
     editSlots_.clear();
     shEdits_.clear();
-    if (uploadedTransforms_ == transforms_) {
+    previewEditIndices_.clear();
+    activePreviewHotPath_ = false;
+    if (uploadedTransforms_ == transforms_ && uploadedDragPreview_ == dragPreview_) {
         return;
     }
+    const auto [first, last] = uploadRange(end);
+    const auto bound = limitedPreview() ? targetCount_ : uploadedCount_;
+    const auto reserveEditStaging = [&] {
+        const auto bytes =
+            editSlots_.size() * (positionStride() + orientationBytes) + shEdits_.size() * coefficientBytes;
+        if (bytes) {
+            reserveBuffer(allocator_,
+                          editStaging_,
+                          bytes,
+                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                          NativeHostAccess::Upload,
+                          counts_);
+        }
+    };
+    const auto sameIndices =
+        uploadedDragPreview_ && dragPreview_ && uploadedDragPreview_->indices == dragPreview_->indices;
+    // Fast hot path: live drag/slider preview on unchanged committed transforms.
+    if (uploadedTransforms_ == transforms_ && dragPreview_ && dragPreview_->indices &&
+        (!uploadedDragPreview_ || sameIndices)) {
+        ensurePreviewCache(bound);
+        const bool geomChanged = !uploadedDragPreview_ ||
+                                 uploadedDragPreview_->delta != dragPreview_->delta ||
+                                 uploadedDragPreview_->opacityOverride != dragPreview_->opacityOverride;
+        const bool dcChanged = !uploadedDragPreview_ ? dragPreview_->baseColorDcOverride.has_value()
+                                                     : uploadedDragPreview_->baseColorDcOverride !=
+                                                           dragPreview_->baseColorDcOverride;
+        if (geomChanged) {
+            editSlots_.reserve(previewSlots_.size());
+            previewEditIndices_.reserve(previewSlots_.size());
+            for (std::size_t i = 0; i < previewSlots_.size(); ++i) {
+                const auto slot = previewSlots_[i];
+                if (slot < first || slot >= last) {
+                    editSlots_.push_back(slot);
+                    previewEditIndices_.push_back(i);
+                }
+            }
+        }
+        if (dcChanged) {
+            shEdits_.reserve(previewSlots_.size());
+            for (const auto slot : previewSlots_) {
+                if (slot < first || slot >= last) {
+                    shEdits_.push_back({slot, 0});
+                }
+            }
+        }
+        activePreviewHotPath_ = true;
+        reserveEditStaging();
+        return;
+    }
+    // Fast cancel path: drag/slider preview cleared with unchanged committed transforms.
+    if (uploadedTransforms_ == transforms_ && !dragPreview_ && uploadedDragPreview_ &&
+        uploadedDragPreview_->indices && cachedPreviewIndices_ == uploadedDragPreview_->indices &&
+        cachedPreviewBase_ == transforms_ && cachedPreviewBound_ == bound) {
+        const bool hadGeom = uploadedDragPreview_->delta != GaussianTransform{} ||
+                             uploadedDragPreview_->opacityOverride.has_value();
+        const bool hadDc = uploadedDragPreview_->baseColorDcOverride.has_value();
+        if (hadGeom) {
+            editSlots_.reserve(previewSlots_.size());
+            for (const auto slot : previewSlots_) {
+                if (slot < first || slot >= last) {
+                    editSlots_.push_back(slot);
+                }
+            }
+        }
+        if (hadDc) {
+            shEdits_.reserve(previewSlots_.size());
+            for (const auto slot : previewSlots_) {
+                if (slot < first || slot >= last) {
+                    shEdits_.push_back({slot, 0});
+                }
+            }
+        }
+        reserveEditStaging();
+        return;
+    }
+
     static const GaussianTransforms empty;
     static const GaussianTransform unedited;
     const auto& before = uploadedTransforms_ ? *uploadedTransforms_ : empty;
     const auto& after = transforms_ ? *transforms_ : empty;
-    const auto [first, last] = uploadRange(end);
-    const auto bound = limitedPreview() ? targetCount_ : uploadedCount_;
     auto old = before.begin();
     auto next = after.begin();
     std::size_t lower = 0;
@@ -507,16 +699,52 @@ void NativeSceneUpload::prepareEdits(std::size_t end) {
             }
         }
     }
-    const auto bytes =
-        editSlots_.size() * (positionStride() + orientationBytes) + shEdits_.size() * coefficientBytes;
-    if (bytes) {
-        reserveBuffer(allocator_,
-                      editStaging_,
-                      bytes,
-                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                      NativeHostAccess::Upload,
-                      counts_);
+    const auto addPreviewSlots = [&](const std::optional<GaussianDragPreview>& preview) {
+        if (!preview || !preview->indices) {
+            return;
+        }
+        std::size_t searchLow = 0;
+        for (const auto id : *preview->indices) {
+            auto upper = bound;
+            while (searchLow < upper) {
+                const auto middle = searchLow + (upper - searchLow) / 2;
+                if (sourceIndex(decodedIndex(middle)) < id) {
+                    searchLow = middle + 1;
+                } else {
+                    upper = middle;
+                }
+            }
+            if (searchLow == bound) {
+                break;
+            }
+            if (sourceIndex(decodedIndex(searchLow)) == id && (searchLow < first || searchLow >= last) &&
+                (!limitedPreview() || pages_[searchLow / pageGaussians].ready)) {
+                editSlots_.push_back(searchLow);
+                if (preview->baseColorDcOverride) {
+                    shEdits_.push_back({searchLow, 0});
+                }
+            }
+        }
+    };
+    if (uploadedDragPreview_ != dragPreview_) {
+        addPreviewSlots(uploadedDragPreview_);
+        addPreviewSlots(dragPreview_);
+        std::ranges::sort(editSlots_);
+        editSlots_.erase(std::ranges::unique(editSlots_).begin(), editSlots_.end());
+        std::ranges::sort(shEdits_, [](const ShEdit& a, const ShEdit& b) {
+            return std::tie(a.slot, a.coefficient) < std::tie(b.slot, b.coefficient);
+        });
+        shEdits_.erase(std::ranges::unique(shEdits_,
+                                           [](const ShEdit& a, const ShEdit& b) {
+                                               return a.slot == b.slot && a.coefficient == b.coefficient;
+                                           })
+                           .begin(),
+                       shEdits_.end());
     }
+    if (dragPreview_ && dragPreview_->indices) {
+        ensurePreviewCache(bound);
+    }
+    reserveEditStaging();
 }
 
 void NativeSceneUpload::recordEdits(VkCommandBuffer command) {
@@ -526,18 +754,41 @@ void NativeSceneUpload::recordEdits(VkCommandBuffer command) {
     const auto positions = editSlots_.size() * positionStride();
     const auto harmonics = positions + editSlots_.size() * orientationBytes;
     auto* bytes = static_cast<std::byte*>(editStaging_.mapped);
-    for (std::size_t i = 0; i < editSlots_.size(); ++i) {
-        const auto source = decodedIndex(editSlots_[i]);
-        const auto* edit = transformFor(source);
-        packPosition(bytes + i * positionStride(), source, edit);
-        packOrientation(bytes + positions + i * orientationBytes, source, edit);
+    if (activePreviewHotPath_ && dragPreview_) {
+        for (std::size_t i = 0; i < editSlots_.size(); ++i) {
+            const auto source = decodedIndex(editSlots_[i]);
+            const auto effective =
+                applyPreviewToBase(previewBaseTransforms_[previewEditIndices_[i]], *dragPreview_);
+            packPosition(bytes + i * positionStride(), source, &effective);
+            packOrientation(bytes + positions + i * orientationBytes, source, &effective);
+        }
+    } else {
+        const bool hasPreview = dragPreview_ && dragPreview_->indices;
+        for (std::size_t i = 0; i < editSlots_.size(); ++i) {
+            const auto source = decodedIndex(editSlots_[i]);
+            if (!hasPreview) {
+                const auto* edit = transformFor(source);
+                packPosition(bytes + i * positionStride(), source, edit);
+                packOrientation(bytes + positions + i * orientationBytes, source, edit);
+            } else {
+                const auto edit = effectiveTransformFor(source);
+                const auto* editPtr = edit ? &*edit : nullptr;
+                packPosition(bytes + i * positionStride(), source, editPtr);
+                packOrientation(bytes + positions + i * orientationBytes, source, editPtr);
+            }
+        }
     }
     const auto rest = scene_->shRestCoefficients();
     for (std::size_t i = 0; i < shEdits_.size(); ++i) {
         const auto [slot, index] = shEdits_[i];
         const auto source = decodedIndex(slot);
         const auto* edit = transformFor(source);
-        const auto* channel = edit ? overrideFor(edit->harmonics.get(), index) : nullptr;
+        std::optional<std::array<float, 3>> dcOverride;
+        if (index == 0) {
+            dcOverride = effectiveDcOverrideFor(source, edit);
+        }
+        const auto* channel = index == 0 ? (dcOverride ? &*dcOverride : nullptr)
+                                         : (edit ? overrideFor(edit->harmonics.get(), index) : nullptr);
         const auto* base =
             index ? scene_->shRest.data() + (source * rest + index - 1) * 3 : scene_->sh0.data() + source * 3;
         std::memcpy(
@@ -644,6 +895,10 @@ void NativeSceneUpload::reserveModel(std::size_t end) {
 void NativeSceneUpload::commitUpload(std::size_t end) {
     constexpr std::size_t retainedEditStagingLimit = 4 * 1024 * 1024;
     uploadedTransforms_ = transforms_;
+    uploadedDragPreview_ = dragPreview_;
+    if (!dragPreview_) {
+        clearPreviewCache();
+    }
     if (editStaging_.capacity > retainedEditStagingLimit) {
         destroyBuffer(allocator_, editStaging_);
     }

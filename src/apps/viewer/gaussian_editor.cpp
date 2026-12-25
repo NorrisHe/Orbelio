@@ -197,6 +197,7 @@ void GaussianEditor::cancelPending() {
 
 void GaussianEditor::clear() {
     cancelDrag();
+    clearAttributePreview();
     cancelPending();
     selectionScope_.reset();
     selected_.clear();
@@ -503,16 +504,7 @@ std::shared_ptr<const GaussianTransforms> GaussianEditor::transformed(
     return revise(
         before,
         selected_,
-        [&delta](auto& edit) {
-            edit.offset = delta.point(edit.offset);
-            if (delta.rotation != GaussianQuaternion{1, 0, 0, 0}) {
-                edit.rotation = multiplyGaussianRotations(delta.rotation, edit.rotation);
-                const auto [w, x, y, z] = edit.rotation;
-                const auto unit = QQuaternion(w, x, y, z).normalized();
-                edit.rotation = {unit.scalar(), unit.x(), unit.y(), unit.z()};
-            }
-            edit.logScale += delta.logScale;
-        },
+        [&delta](auto& edit) { edit = composeGaussianTransform(std::move(edit), delta); },
         unchanged);
 }
 
@@ -528,19 +520,36 @@ std::shared_ptr<const GaussianTransforms> GaussianEditor::revise(
     if (indices.empty()) {
         return {};
     }
-    auto after =
-        before ? std::make_shared<GaussianTransforms>(*before) : std::make_shared<GaussianTransforms>();
+    auto after = std::make_shared<GaussianTransforms>();
     bool anyChanged = false;
-    for (const auto id : indices) {
-        auto& edit = (*after)[id];
+    auto oldIt = before ? before->begin() : GaussianTransforms::const_iterator{};
+    const auto oldEnd = before ? before->end() : GaussianTransforms::const_iterator{};
+    std::size_t indexPos = 0;
+    while (oldIt != oldEnd || indexPos < indices.size()) {
+        const bool takeOld =
+            oldIt != oldEnd && (indexPos == indices.size() || oldIt->first < indices[indexPos]);
+        if (takeOld) {
+            after->emplace_hint(after->end(), *oldIt);
+            ++oldIt;
+            continue;
+        }
+        const auto id = indices[indexPos++];
+        while (indexPos < indices.size() && indices[indexPos] == id) {
+            ++indexPos;
+        }
+        GaussianTransform edit;
+        if (oldIt != oldEnd && oldIt->first == id) {
+            edit = oldIt->second;
+            ++oldIt;
+        }
         const auto previous = edit;
         mutate(edit);
         anyChanged |= edit != previous;
         if (!edit.valid()) {
             return {};
         }
-        if (edit == GaussianTransform{}) {
-            after->erase(id);
+        if (edit != GaussianTransform{}) {
+            after->emplace_hint(after->end(), id, std::move(edit));
         }
     }
     if (!anyChanged) {
@@ -591,6 +600,10 @@ bool GaussianEditor::commitLayer(std::optional<double> scope,
     if (!checkEditBudget(scope, after.size())) {
         return false;
     }
+    if (attributePreviewActive_) {
+        attributePreviewActive_ = false;
+        viewport_.setDragPreview(std::nullopt);
+    }
     undo_.push_back({scope, before, after});
     std::size_t historyPoints = 0;
     auto oldest = undo_.size();
@@ -639,10 +652,78 @@ void GaussianEditor::redo() {
     }
 }
 
-bool GaussianEditor::beginDrag(int kind, QPointF location) {
+QString GaussianEditor::dragReadout() const {
+    if (!drag_) {
+        return {};
+    }
+    const auto axisTag = [](int axis) -> QString {
+        if (axis == 0) {
+            return QStringLiteral(" [X 轴]");
+        }
+        if (axis == 1) {
+            return QStringLiteral(" [Y 轴]");
+        }
+        if (axis == 2) {
+            return QStringLiteral(" [Z 轴]");
+        }
+        return {};
+    };
+    const auto fmtSigned = [](float value, int precision) {
+        const auto absText = QString::number(std::abs(double(value)), 'f', precision);
+        return (value < 0.f ? QStringLiteral("-") : QStringLiteral("+")) + absText;
+    };
+    if (drag_->kind == moveHandle) {
+        QString text = QStringLiteral("平移") + axisTag(drag_->axis);
+        if (drag_->axis >= 0) {
+            static constexpr std::array names{"ΔX ", "ΔY ", "ΔZ "};
+            text += QStringLiteral("  ") + QString::fromUtf8(names[std::size_t(drag_->axis)]) +
+                    fmtSigned(drag_->displayTranslation[std::size_t(drag_->axis)], 3);
+        } else {
+            text += QStringLiteral("  ΔX %1  ΔY %2  ΔZ %3")
+                        .arg(fmtSigned(drag_->displayTranslation[0], 3),
+                             fmtSigned(drag_->displayTranslation[1], 3),
+                             fmtSigned(drag_->displayTranslation[2], 3));
+        }
+        if (drag_->snapping) {
+            text += QStringLiteral(" · 吸附");
+        }
+        return text;
+    }
+    if (drag_->kind == rotateHandle) {
+        QString text = QStringLiteral("旋转") + axisTag(drag_->axis) + QStringLiteral("  ") +
+                       fmtSigned(drag_->displayAngleDegrees, 1) + QStringLiteral("°");
+        if (drag_->snapping) {
+            text += QStringLiteral(" · 15° 吸附");
+        }
+        return text;
+    }
+    QString text = QStringLiteral("缩放  ") + QString::number(double(drag_->displayScaleFactor), 'f', 2) +
+                   QStringLiteral("×");
+    if (drag_->snapping) {
+        text += QStringLiteral(" · 0.1× 吸附");
+    }
+    return text;
+}
+
+QVariantMap GaussianEditor::dragHud() const {
+    if (!drag_) {
+        return {{"active", false}};
+    }
+    const QString hint = drag_->kind == scaleHandle ? QStringLiteral("Shift 吸附 · Esc 取消")
+                                                    : QStringLiteral("X/Y/Z 锁轴 · Shift 吸附 · Esc 取消");
+    return {{"active", true},
+            {"kind", drag_->kind},
+            {"axis", drag_->axis},
+            {"snapping", drag_->snapping},
+            {"readout", dragReadout()},
+            {"hint", hint}};
+}
+
+bool GaussianEditor::beginDrag(int kind, QPointF location, int axis) {
     if (drag_ || !selectionIsCurrent() || kind < moveHandle || kind > scaleHandle || !finitePoint(location)) {
         return false;
     }
+    clearAttributePreview();
     const auto state = frame();
     const auto center = gaussianSelectionCentroid(state, selected_);
     const auto anchor = center ? gaussianViewportPosition(state, *center) : std::nullopt;
@@ -653,19 +734,86 @@ bool GaussianEditor::beginDrag(int kind, QPointF location) {
     if (kind != moveHandle && std::hypot(offset.x() * width_, offset.y() * height_) < 1.) {
         return false;
     }
+    const auto scope = viewport_.editScope();
+    const auto before = viewport_.transforms(scope);
+    const auto crop = viewport_.edits(scope).crop;
+    std::size_t newEntries = 0;
+    float minLogScale = 0.f;
+    float maxLogScale = 0.f;
+    bool initializedScale = false;
+    if (before) {
+        auto it = before->begin();
+        const auto end = before->end();
+        for (const auto id : selected_) {
+            while (it != end && it->first < id) {
+                ++it;
+            }
+            const float logScale = (it != end && it->first == id) ? it->second.logScale : 0.f;
+            if (it == end || it->first != id) {
+                ++newEntries;
+            }
+            if (!initializedScale) {
+                minLogScale = maxLogScale = logScale;
+                initializedScale = true;
+            } else {
+                minLogScale = std::min(minLogScale, logScale);
+                maxLogScale = std::max(maxLogScale, logScale);
+            }
+        }
+    } else {
+        newEntries = selected_.size();
+    }
+    if (!checkEditBudget(scope, (before ? before->size() : 0) + newEntries + (crop ? crop->size() : 0))) {
+        return false;
+    }
+    const int clampedAxis = (kind == scaleHandle || axis < 0 || axis > 2) ? -1 : axis;
     drag_ = Drag{.kind = kind,
+                 .axis = clampedAxis,
+                 .snapping = false,
                  .sceneVersion = state.sceneVersion,
                  .start = location,
+                 .lastLocation = location,
                  .anchor = {(*anchor)[0], (*anchor)[1]},
                  .camera = cameraView(state.camera, state.width, state.height),
                  .width = state.width,
                  .height = state.height,
+                 .sceneRadius = std::max(1e-4f, state.camera.sceneRadius),
                  .centroid = *center,
-                 .before = viewport_.transforms(viewport_.editScope()),
-                 .after = {},
+                 .minBaseLogScale = minLogScale,
+                 .maxBaseLogScale = maxLogScale,
+                 .selectedIds = std::make_shared<const std::vector<std::size_t>>(selected_),
+                 .before = before,
                  .delta = {}};
     Q_EMIT changed();
     return true;
+}
+
+void GaussianEditor::setDragAxis(int axis) {
+    if (!drag_ || drag_->kind == scaleHandle) {
+        return;
+    }
+    const int next = (axis >= 0 && axis <= 2) ? axis : -1;
+    if (drag_->axis == next) {
+        return;
+    }
+    drag_->axis = next;
+    recomputeDrag();
+}
+
+void GaussianEditor::toggleDragAxis(int axis) {
+    if (!drag_ || drag_->kind == scaleHandle || axis < 0 || axis > 2) {
+        return;
+    }
+    drag_->axis = drag_->axis == axis ? -1 : axis;
+    recomputeDrag();
+}
+
+void GaussianEditor::setDragSnap(bool enabled) {
+    if (!drag_ || drag_->snapping == enabled) {
+        return;
+    }
+    drag_->snapping = enabled;
+    recomputeDrag();
 }
 
 void GaussianEditor::updateDrag(QPointF location) {
@@ -676,58 +824,120 @@ void GaussianEditor::updateDrag(QPointF location) {
         cancelDrag();
         return;
     }
-    const auto& drag = *drag_;
+    drag_->lastLocation = location;
+    recomputeDrag();
+}
+
+void GaussianEditor::recomputeDrag() {
+    if (!drag_) {
+        return;
+    }
+    if (drag_->sceneVersion != viewport_.sceneVersion() || !finitePoint(drag_->lastLocation)) {
+        cancelDrag();
+        return;
+    }
+    auto& drag = *drag_;
+    const auto location = drag.lastLocation;
     const auto pixels = [&drag](QPointF point) {
         return QPointF(point.x() * drag.width, point.y() * drag.height);
     };
     GaussianTransform delta;
+    std::array<float, 3> displayTranslation{};
+    float displayAngleDegrees = 0.f;
+    float displayScaleFactor = 1.f;
     if (drag.kind == moveHandle) {
         const auto& camera = drag.camera;
-        float depth = 1;
+        float depth = 1.f;
         if (camera.projection == CameraProjection::Perspective) {
-            depth = 0;
+            depth = 0.f;
             for (std::size_t axis = 0; axis < 3; ++axis) {
                 depth += (drag.centroid[axis] - camera.eye[axis]) * camera.forward[axis];
             }
+            if (!(depth > 1e-4f) || !std::isfinite(depth)) {
+                depth = 1.f;
+            }
         }
         const auto movement = pixels(location - drag.start);
-        for (std::size_t axis = 0; axis < 3; ++axis) {
-            delta.offset[axis] = depth * float(movement.x() / camera.intrinsics[0] * camera.right[axis] +
-                                               movement.y() / camera.intrinsics[1] * camera.down[axis]);
+        if (drag.axis >= 0 && drag.axis <= 2) {
+            const auto a = std::size_t(drag.axis);
+            const float sx = camera.right[a] * camera.intrinsics[0] / depth;
+            const float sy = camera.down[a] * camera.intrinsics[1] / depth;
+            const float lenSq = sx * sx + sy * sy;
+            float worldDelta = lenSq >= 1e-4f ? float((movement.x() * sx + movement.y() * sy) / double(lenSq))
+                                              : float(movement.x() / camera.intrinsics[0]) * depth;
+            if (drag.snapping) {
+                const float step =
+                    std::pow(10.f, std::floor(std::log10(std::max(1e-4f, drag.sceneRadius * .05f))));
+                worldDelta = std::round(worldDelta / step) * step;
+            }
+            delta.offset[a] = worldDelta;
+        } else {
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                delta.offset[axis] = depth * float(movement.x() / camera.intrinsics[0] * camera.right[axis] +
+                                                   movement.y() / camera.intrinsics[1] * camera.down[axis]);
+            }
+            if (drag.snapping) {
+                const float step =
+                    std::pow(10.f, std::floor(std::log10(std::max(1e-4f, drag.sceneRadius * .05f))));
+                for (auto& component : delta.offset) {
+                    component = std::round(component / step) * step;
+                }
+            }
         }
+        displayTranslation = delta.offset;
     } else {
         const auto a = pixels(drag.start - drag.anchor);
         const auto b = pixels(location - drag.anchor);
         if (drag.kind == rotateHandle) {
-            const auto [x, y, z] = drag.camera.forward;
-            const auto angle = std::atan2(a.x() * b.y() - a.y() * b.x(), QPointF::dotProduct(a, b));
+            const double rawAngle =
+                std::atan2(a.x() * b.y() - a.y() * b.x(), QPointF::dotProduct(a, b)) * 180. / std::acos(-1.);
+            float angleDeg = float(rawAngle);
+            if (drag.snapping) {
+                angleDeg = std::round(angleDeg / 15.f) * 15.f;
+            }
+            displayAngleDegrees = angleDeg;
+            std::array<float, 3> rotAxis = drag.camera.forward;
+            float sign = 1.f;
+            if (drag.axis >= 0 && drag.axis <= 2) {
+                rotAxis = {0.f, 0.f, 0.f};
+                rotAxis[std::size_t(drag.axis)] = 1.f;
+                sign = drag.camera.forward[std::size_t(drag.axis)] >= 0.f ? 1.f : -1.f;
+            }
             const auto rotation =
-                QQuaternion::fromAxisAndAngle(x, y, z, float(angle * 180. / std::acos(-1.)));
+                QQuaternion::fromAxisAndAngle(rotAxis[0], rotAxis[1], rotAxis[2], angleDeg * sign);
             delta.rotation = {rotation.scalar(), rotation.x(), rotation.y(), rotation.z()};
         } else {
-            const auto ratio = std::hypot(b.x(), b.y()) / std::hypot(a.x(), a.y());
-            delta.logScale = float(std::log(std::clamp(ratio, 1. / 32., 32.)));
+            const double startRadius = std::max(1., std::hypot(a.x(), a.y()));
+            double ratio = std::clamp(std::hypot(b.x(), b.y()) / startRadius, 1. / 32., 32.);
+            if (drag.snapping) {
+                ratio = std::max(.1, std::round(ratio * 10.) / 10.);
+            }
+            displayScaleFactor = float(ratio);
+            delta.logScale = float(std::log(ratio));
         }
         delta = aroundPoint(delta, drag.centroid);
     }
-    if (delta == drag.delta) {
-        return;
-    }
-    bool unchanged = false;
-    auto next = delta == GaussianTransform{} ? nullptr : transformed(drag.before, delta, &unchanged);
-    if (!delta.valid() || (!next && !unchanged && delta != GaussianTransform{})) {
+    const bool validScale =
+        drag.minBaseLogScale + delta.logScale >= -20.f && drag.maxBaseLogScale + delta.logScale <= 20.f;
+    if (!delta.valid() || !validScale) {
         cancelDrag();
         return;
     }
-    if (unchanged) {
-        next = drag.before;
+    drag.displayTranslation = displayTranslation;
+    drag.displayAngleDegrees = displayAngleDegrees;
+    drag.displayScaleFactor = displayScaleFactor;
+    const bool deltaChanged = delta != drag.delta;
+    drag.delta = delta;
+    if (delta == GaussianTransform{}) {
+        viewport_.setDragPreview(std::nullopt);
+    } else {
+        viewport_.setDragPreview(GaussianDragPreview{drag.selectedIds, delta, {}, {}, ++previewSerial_});
     }
-    drag_->delta = delta;
-    drag_->after = next;
-    viewport_.setPreviewTransforms(std::move(next));
-    updateMarkers();
+    if (deltaChanged) {
+        updateMarkers();
+        Q_EMIT renderRequested();
+    }
     Q_EMIT changed();
-    Q_EMIT renderRequested();
 }
 
 void GaussianEditor::finishDrag(QPointF location) {
@@ -736,8 +946,11 @@ void GaussianEditor::finishDrag(QPointF location) {
         return;
     }
     auto drag = std::exchange(drag_, std::nullopt);
-    viewport_.setPreviewTransforms({});
-    if (!commitTransform(std::move(drag->before), std::move(drag->after))) {
+    viewport_.setDragPreview(std::nullopt);
+    bool unchanged = false;
+    auto after =
+        drag->delta == GaussianTransform{} ? nullptr : transformed(drag->before, drag->delta, &unchanged);
+    if (!after || unchanged || !commitTransform(std::move(drag->before), std::move(after))) {
         updateMarkers();
         Q_EMIT changed();
         Q_EMIT renderRequested();
@@ -747,9 +960,30 @@ void GaussianEditor::finishDrag(QPointF location) {
 void GaussianEditor::cancelDrag() {
     if (drag_) {
         drag_.reset();
-        viewport_.setPreviewTransforms({});
+        viewport_.setDragPreview(std::nullopt);
         updateMarkers();
         Q_EMIT changed();
+        Q_EMIT renderRequested();
+    }
+}
+
+void GaussianEditor::previewOpacity(double opacity) {
+    if (drag_ || !selectionIsCurrent() || !std::isfinite(opacity) || opacity < 0. || opacity > 1.) {
+        return;
+    }
+    auto ids = std::make_shared<const std::vector<std::size_t>>(selected_);
+    attributePreviewActive_ = true;
+    viewport_.setDragPreview(GaussianDragPreview{std::move(ids), {}, float(opacity), {}, ++previewSerial_});
+    Q_EMIT renderRequested();
+}
+
+void GaussianEditor::clearAttributePreview() {
+    if (!attributePreviewActive_) {
+        return;
+    }
+    attributePreviewActive_ = false;
+    if (!drag_) {
+        viewport_.setDragPreview(std::nullopt);
         Q_EMIT renderRequested();
     }
 }

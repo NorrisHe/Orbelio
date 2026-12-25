@@ -1,10 +1,12 @@
 #include "camera_tools.hpp"
+#include <orbelio/core/gaussian_selection.hpp>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
 #include <QSaveFile>
+#include <cmath>
 
 namespace orbelio {
 namespace {
@@ -99,10 +101,13 @@ CameraTools::CameraTools(ViewportState& viewport,
 }
 
 QString CameraTools::screenshotSize() const {
-    return QString("Viewport only · %1 × %2 px · PNG").arg(width_).arg(height_);
+    return QStringLiteral("仅视口区域 · %1 × %2 px · PNG").arg(width_).arg(height_);
 }
 
 CameraTools::~CameraTools() {
+    if (focusPick_) {
+        focusPick_->request_stop();
+    }
     if (captureRequest_) {
         viewport_.requestCapture(0);
     }
@@ -128,7 +133,7 @@ QStringList CameraTools::bookmarks() const {
 
 void CameraTools::restoreBookmark(int index) {
     if (index >= 0 && std::size_t(index) < bookmarks_.size()) {
-        bridge_.restoreCamera(bookmarks_[index].camera);
+        bridge_.restoreCamera(bookmarks_[index].camera, true);
     }
 }
 
@@ -278,7 +283,64 @@ void CameraTools::completeCapture(std::shared_ptr<const FrameCapture> capture) {
     submitWrite([path, capture] { return writeScreenshot(path, *capture); }, capture->rgba.size());
 }
 
+void CameraTools::focusPointAt(double normalizedX, double normalizedY) {
+    if (!viewport_.hasScene() || !width_ || !height_ || !std::isfinite(normalizedX) ||
+        !std::isfinite(normalizedY)) {
+        return;
+    }
+    if (focusPick_) {
+        focusPick_->request_stop();
+    }
+    const auto request = ++focusRequest_;
+    const auto stop = focusPick_.emplace().get_token();
+    const auto state = viewport_.frame(0, width_, height_);
+    const auto sceneVersion = state.sceneVersion;
+    const std::array<float, 2> pixel{float(normalizedX * width_), float(normalizedY * height_)};
+    constexpr float pickRadiusPixels = 14.f;
+    const QPointer<CameraTools> guard(this);
+    auto* completions = &completions_;
+    const bool accepted = worker_.tryPost(
+        [guard, completions, state, sceneVersion, pixel, pickRadiusPixels, request, stop] {
+            std::optional<std::array<float, 3>> point;
+            try {
+                const auto picked = pickGaussianCenter(state, pixel, pickRadiusPixels, stop);
+                if (!stop.stop_requested() && picked.status == SelectionStatus::Complete &&
+                    !picked.sourceIndices.empty()) {
+                    point = gaussianSelectionCentroid(state, picked.sourceIndices);
+                }
+            } catch (const std::exception&) {
+                point.reset();
+            }
+            if (stop.stop_requested()) {
+                return;
+            }
+            completions->tryPost([guard, request, sceneVersion, point] {
+                if (!guard || guard->focusRequest_ != request) {
+                    return;
+                }
+                guard->focusPick_.reset();
+                if (!guard->viewport_.hasScene() || guard->viewport_.sceneVersion() != sceneVersion) {
+                    return;
+                }
+                if (point) {
+                    guard->bridge_.focusPoint((*point)[0], (*point)[1], (*point)[2], true);
+                } else {
+                    Q_EMIT guard->focusPointMissed();
+                }
+            });
+        },
+        sizeof(state));
+    if (!accepted) {
+        focusPick_.reset();
+    }
+}
+
 void CameraTools::sceneChanged() {
+    if (focusPick_) {
+        focusPick_->request_stop();
+        focusPick_.reset();
+    }
+    ++focusRequest_;
     bookmarks_.clear();
     nextBookmarkId_ = 1;
     if (captureRequest_ && captureSceneVersion_ != viewport_.sceneVersion()) {

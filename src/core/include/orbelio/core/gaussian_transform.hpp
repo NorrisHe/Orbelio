@@ -127,4 +127,18 @@ struct GaussianTransform {
         return true;
     }
 };
+
+inline GaussianTransform composeGaussianTransform(GaussianTransform base, const GaussianTransform& delta) {
+    base.offset = delta.point(base.offset);
+    if (delta.rotation != GaussianQuaternion{1, 0, 0, 0}) {
+        base.rotation = multiplyGaussianRotations(delta.rotation, base.rotation);
+        const auto [w, x, y, z] = base.rotation;
+        const float norm = std::sqrt(w * w + x * x + y * y + z * z);
+        if (norm > 0.f && std::isfinite(norm)) {
+            base.rotation = {w / norm, x / norm, y / norm, z / norm};
+        }
+    }
+    base.logScale += delta.logScale;
+    return base;
+}
 }

@@ -8,6 +8,12 @@ Rectangle {
     property bool resources: false
     property var perf: appModel.performance
     readonly property var sequenceStats: appModel.timeline.statistics
+    readonly property int currentTab: ("drawerTab" in editor) ? editor.drawerTab : (editor.inspectorOpen ? 0 : 2)
+    function selectTab(tab) {
+        if ("drawerTab" in editor)
+            editor.drawerTab = tab
+        editor.inspectorOpen = (tab === 0)
+    }
     readonly property var timings: [
         ["CPU 完成帧", "completeFrameMs"], ["完成帧间隔", "completedIntervalMs"],
         ["Qt 送显间隔", "presentationIntervalMs"],
@@ -35,7 +41,7 @@ Rectangle {
         ["GS 分配 / 复用", "GS allocations / reuse"], ["图像创建 / 扩容", "Image creates / growths"]
     ]
     objectName: "performancePanel"
-    Accessible.name: "性能检查"
+    Accessible.name: "侧边工具面板"
     visible: editor.perfOpen
     width: 320
     anchors.right: parent.right
@@ -43,7 +49,14 @@ Rectangle {
     height: editor.height - y - editor.timelineHeight
     color: "#f5111820"
     border.color: "#30a1b4c6"
-    function metric(rows, key) { return (rows || {})[key] ?? "unavailable" }
+    function metric(rows, key) {
+        const value = (rows || {})[key]
+        if (value == null || value === "Unavailable" || value === "unavailable")
+            return "不可用"
+        if (value === "Automatic")
+            return "自动"
+        return value
+    }
     function sequenceTiming(key) {
         const value = sequenceStats[key]
         return value && value.samples > 0 ? Number(value.p50).toFixed(2) + " / " + Number(value.p95).toFixed(2) + " ms" : "不可用"
@@ -62,18 +75,20 @@ Rectangle {
                 Item { Layout.fillWidth: true }
                 UiButton {
                     objectName: "closePerformanceButton"
-                    glyph: "X"; Accessible.name: "关闭性能面板"; width: 23; height: 23; glyphSize: 18
+                    glyph: "X"; Accessible.name: "关闭面板"; width: 23; height: 23; glyphSize: 18
                     onClicked: editor.perfOpen = false
                 }
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 0
-                UiButton { objectName: "inspectorTab"; text: "模型"; selected: editor.inspectorOpen; underlined: true; Layout.fillWidth: true; onClicked: editor.inspectorOpen = true }
-                UiButton { objectName: "performanceTab"; text: "性能"; selected: !editor.inspectorOpen; underlined: true; Layout.fillWidth: true; onClicked: editor.inspectorOpen = false }
+                UiButton { objectName: "inspectorTab"; text: "模型"; selected: panel.currentTab === 0; underlined: true; Layout.fillWidth: true; onClicked: panel.selectTab(0) }
+                UiButton { objectName: "cameraTab"; text: "相机"; selected: panel.currentTab === 1; underlined: true; Layout.fillWidth: true; onClicked: panel.selectTab(1) }
+                UiButton { objectName: "performanceTab"; text: "性能"; selected: panel.currentTab === 2; underlined: true; Layout.fillWidth: true; onClicked: panel.selectTab(2) }
             }
-            InspectorPanel { editor: panel.editor; Layout.fillWidth: true; visible: editor.inspectorOpen }
+            InspectorPanel { editor: panel.editor; Layout.fillWidth: true; visible: panel.currentTab === 0 }
+            BookmarksPanel { editor: panel.editor; Layout.fillWidth: true; visible: panel.currentTab === 1 }
             ColumnLayout {
-                Layout.fillWidth: true; spacing: 16; visible: !editor.inspectorOpen
+                Layout.fillWidth: true; spacing: 16; visible: panel.currentTab === 2
             Row {
                 spacing: 10
                 Text {

@@ -1,4 +1,4 @@
-add_library(orbelio_viewer_support STATIC app_model.cpp vulkan_host.cpp camera_tools.cpp sequence_player.cpp opening_camera.cpp gaussian_editor.cpp gaussian_edit_file.cpp gaussian_export.cpp ../control/control_server.cpp)
+add_library(orbelio_viewer_support STATIC app_model.cpp vulkan_host.cpp camera_tools.cpp sequence_player.cpp opening_camera.cpp gaussian_editor.cpp gaussian_edit_file.cpp gaussian_export.cpp window_close_guard.hpp ../control/control_server.cpp)
 target_include_directories(orbelio_viewer_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../control)
 target_link_libraries(orbelio_viewer_support PUBLIC orbelio_qt orbelio_vulkan Qt6::QuickControls2 Qt6::Network)
 
@@ -12,7 +12,7 @@ foreach(icon IN LISTS viewer_icon_names)
         assets/icons/${icon}-dark.png)
 endforeach()
 qt_add_qml_module(orbelio_viewer URI Orbelio VERSION 1.0
-    QML_FILES Main.qml UiButton.qml BookmarksPanel.qml PerformancePanel.qml InspectorPanel.qml ExportDialog.qml SequenceTimeline.qml
+    QML_FILES Main.qml UiButton.qml BookmarksPanel.qml PerformancePanel.qml InspectorPanel.qml ExportDialog.qml SequenceTimeline.qml OrientationGizmo.qml ShortcutHelpOverlay.qml ToastBanner.qml UnsavedEditsDialog.qml
     RESOURCES ${viewer_icons})
 qt_add_resources(orbelio_viewer viewer_sample PREFIX "/samples" BASE "${PROJECT_SOURCE_DIR}/samples"
     FILES "${PROJECT_SOURCE_DIR}/samples/guitar/guitar.compressed.ply")

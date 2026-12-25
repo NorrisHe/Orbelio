@@ -36,10 +36,31 @@ std::optional<std::array<float, 3>> centerAtWithEdit(const FrameState& frame,
     return center;
 }
 
+std::optional<GaussianTransform> effectiveTransform(const FrameState& frame,
+                                                    std::size_t id,
+                                                    const GaussianTransform* base) {
+    const bool inPreview = frame.dragPreview && frame.dragPreview->indices &&
+                           std::ranges::binary_search(*frame.dragPreview->indices, id);
+    if (!base && !inPreview) {
+        return std::nullopt;
+    }
+    auto transform = base ? *base : GaussianTransform{};
+    if (inPreview) {
+        if (frame.dragPreview->delta != GaussianTransform{}) {
+            transform = composeGaussianTransform(std::move(transform), frame.dragPreview->delta);
+        }
+        if (frame.dragPreview->opacityOverride) {
+            transform.opacity = *frame.dragPreview->opacityOverride;
+        }
+    }
+    return transform;
+}
+
 std::optional<std::array<float, 3>> centerAt(const FrameState& frame,
                                              const StaticScene& scene,
                                              std::size_t index) {
-    const auto id = frame.crop || frame.transforms ? sourceIndex(frame, scene, index) : 0;
+    const bool hasEdits = frame.crop || frame.transforms || (frame.dragPreview && frame.dragPreview->indices);
+    const auto id = hasEdits ? sourceIndex(frame, scene, index) : 0;
     if (frame.crop && !std::ranges::binary_search(*frame.crop, id)) {
         return {};
     }
@@ -50,7 +71,8 @@ std::optional<std::array<float, 3>> centerAt(const FrameState& frame,
             edit = &it->second;
         }
     }
-    return centerAtWithEdit(frame, scene, index, edit);
+    const auto effective = effectiveTransform(frame, id, edit);
+    return centerAtWithEdit(frame, scene, index, effective ? &*effective : nullptr);
 }
 
 const GaussianTransform* advanceTransform(GaussianTransforms::const_iterator& it,
@@ -115,6 +137,9 @@ SelectionStatus visitProjectedCenters(const FrameState& frame,
     auto transformIt = frame.transforms ? frame.transforms->begin() : GaussianTransforms::const_iterator{};
     const auto transformEnd =
         frame.transforms ? frame.transforms->end() : GaussianTransforms::const_iterator{};
+    const auto* previewIds =
+        frame.dragPreview && frame.dragPreview->indices ? frame.dragPreview->indices.get() : nullptr;
+    std::size_t previewPos = 0;
     for (std::size_t index = 0; index < scene->count(); ++index) {
         if (index % cancelCheckInterval == 0 && stop.stop_requested()) {
             return SelectionStatus::Cancelled;
@@ -132,6 +157,22 @@ SelectionStatus visitProjectedCenters(const FrameState& frame,
             }
         }
         const auto* edit = frame.transforms ? advanceTransform(transformIt, transformEnd, id) : nullptr;
+        GaussianTransform previewed;
+        if (previewIds) {
+            while (previewPos < previewIds->size() && (*previewIds)[previewPos] < id) {
+                ++previewPos;
+            }
+            if (previewPos < previewIds->size() && (*previewIds)[previewPos] == id) {
+                previewed = edit ? *edit : GaussianTransform{};
+                if (frame.dragPreview->delta != GaussianTransform{}) {
+                    previewed = composeGaussianTransform(std::move(previewed), frame.dragPreview->delta);
+                }
+                if (frame.dragPreview->opacityOverride) {
+                    previewed.opacity = *frame.dragPreview->opacityOverride;
+                }
+                edit = &previewed;
+            }
+        }
         const auto center = centerAtWithEdit(frame, *scene, index, edit);
         const auto pixel = center ? projectCenter(*center, camera) : std::nullopt;
         if (!pixel || !inViewport(*pixel, frame) ||

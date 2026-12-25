@@ -71,10 +71,18 @@ private:
     std::size_t sourceIndex(std::size_t decoded) const;
     void prepareEdits(std::size_t end);
     void recordEdits(VkCommandBuffer command);
+    void clearPreviewCache();
+    void ensurePreviewCache(std::size_t bound);
     const GaussianTransform* transformFor(std::size_t source) const;
+    std::optional<GaussianTransform> effectiveTransformFor(std::size_t source) const;
+    std::optional<std::array<float, 3>> effectiveDcOverrideFor(std::size_t source,
+                                                               const GaussianTransform* edit) const;
     void packPosition(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
     void packOrientation(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
-    void packHarmonics(std::byte* output, std::size_t source, const GaussianTransform* edit) const;
+    void packHarmonics(std::byte* output,
+                       std::size_t source,
+                       const GaussianTransform* edit,
+                       const std::array<float, 3>* dcOverride = nullptr) const;
     void packUpload(std::size_t first, std::size_t end);
     void copyPage(VkCommandBuffer command, std::size_t first, std::size_t batch, std::size_t end) const;
     void destroyPage(Page& page);
@@ -96,6 +104,15 @@ private:
     std::vector<ShEdit> shEdits_;
     std::shared_ptr<const GaussianTransforms> transforms_;
     std::shared_ptr<const GaussianTransforms> uploadedTransforms_;
+    std::optional<GaussianDragPreview> dragPreview_;
+    std::optional<GaussianDragPreview> uploadedDragPreview_;
+    std::vector<std::size_t> previewSlots_;
+    std::vector<GaussianTransform> previewBaseTransforms_;
+    std::vector<std::size_t> previewEditIndices_;
+    std::shared_ptr<const std::vector<std::size_t>> cachedPreviewIndices_;
+    std::shared_ptr<const GaussianTransforms> cachedPreviewBase_;
+    std::size_t cachedPreviewBound_ = 0;
+    bool activePreviewHotPath_ = false;
     std::shared_ptr<const GaussianCrop> crop_;
     std::shared_ptr<const std::vector<std::uint32_t>> cropMask_;
     std::shared_ptr<const StaticScene> scene_;

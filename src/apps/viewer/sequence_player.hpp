@@ -29,6 +29,7 @@ class SequencePlayer final : public QObject {
     Q_PROPERTY(int frameIndex READ frameIndex NOTIFY changed)
     Q_PROPERTY(int frameCount READ frameCount NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(QVariantList cachedRanges READ cachedRanges NOTIFY changed)
     Q_PROPERTY(QVariantMap statistics READ statistics NOTIFY changed)
 public:
     enum class FrameAcceptance { NotHandled, Committed, FailedConsumed };
@@ -96,6 +97,8 @@ public:
 
     QString error() const { return error_; }
 
+    QVariantList cachedRanges() const { return cachedRanges_; }
+
     QVariantMap statistics() const;
 
     bool awaitingNewPreviewFrame() const {
@@ -126,6 +129,7 @@ public:
     void trimCache(std::size_t bytes);
     Q_INVOKABLE void seek(double seconds);
     Q_INVOKABLE void step(int delta);
+    Q_INVOKABLE int frameIndexAt(double seconds) const;
     void advance(double seconds);
     FrameAcceptance acceptFrame(const FrameStats& frame, const QString& error);
 Q_SIGNALS:
@@ -192,6 +196,7 @@ private:
     void cancelSeek();
     void evict(std::map<std::size_t, CacheEntry>::iterator entry);
     bool evictOldestUnused();
+    void rebuildCachedRanges();
     SceneLoader& loader_;
     ViewportState& viewport_;
     std::shared_ptr<const FrameSequence> sequence_;
@@ -243,6 +248,7 @@ private:
     RollingMetric previewFirstVisibleMs_;
     RollingMetric targetReadyMs_;
     std::map<std::string, RollingMetric, std::less<>> loadMetrics_;
+    QVariantList cachedRanges_;
     QVariantMap lastCompletedSeek_;
 };
 }

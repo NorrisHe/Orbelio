@@ -2,6 +2,7 @@
 #include "camera_tools.hpp"
 #include "control_server.hpp"
 #include "vulkan_host.hpp"
+#include "window_close_guard.hpp"
 #include "window_placement.hpp"
 #include <viewport_item.hpp>
 #include <asset_reader.hpp>
@@ -36,6 +37,7 @@ constexpr int screenMarginHeight = 100;
 
 struct Options {
     bool validation = false;
+    bool instantCamera = false;
     bool localInspection = false;
     bool localCameraControl = false;
     bool localViewportControl = false;
@@ -130,6 +132,7 @@ Options parseOptions(QGuiApplication& app) {
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addOption({"validation", "Require the Khronos validation layer."});
+    parser.addOption({"instant-camera", "Disable smooth camera transitions for scripted runs."});
     parser.addOption({"local-inspection", "Enable the same-user read-only local control pipe."});
     parser.addOption({"local-camera-control", "Enable the same-user local pipe with camera writes."});
     parser.addOption({"local-viewport-control",
@@ -158,6 +161,7 @@ Options parseOptions(QGuiApplication& app) {
     parser.process(app);
     Options options{};
     options.validation = parser.isSet("validation");
+    options.instantCamera = parser.isSet("instant-camera");
     options.localInspection = parser.isSet("local-inspection");
     options.localCameraControl = parser.isSet("local-camera-control");
     options.localViewportControl = parser.isSet("local-viewport-control");
@@ -219,12 +223,14 @@ void showWindow(QQuickView& view,
                 orbelio::AppModel& model,
                 orbelio::ViewportBridge& bridge,
                 const QString& path,
-                orbelio::CameraTools& cameraTools) {
+                orbelio::CameraTools& cameraTools,
+                orbelio::WindowCloseGuard& closeGuard) {
     const auto size = windowSize(view);
     view.resize(size);
     view.rootContext()->setContextProperty("appModel", &model);
     view.rootContext()->setContextProperty("viewportBridge", &bridge);
     view.rootContext()->setContextProperty("cameraTools", &cameraTools);
+    view.rootContext()->setContextProperty("windowCloseGuard", &closeGuard);
     view.setSource(QUrl("qrc:/qt/qml/Orbelio/Main.qml"));
     if (view.status() == QQuickView::Error) {
         throw std::runtime_error("Could not load Main.qml");
@@ -357,7 +363,9 @@ int runViewer(QGuiApplication& app, Options options) {
             host.context(),
             options.limits.gpuBytes,
             (QCoreApplication::applicationDirPath() + "/shaders").toStdString()));
+    bridge->setCameraTransitionsEnabled(!options.instantCamera);
     cameraTools = std::make_unique<orbelio::CameraTools>(viewport, *bridge, ioExecutor, completions);
+    orbelio::WindowCloseGuard closeGuard(*view, model);
     QObject::connect(
         &model, &orbelio::AppModel::sceneCommitted, cameraTools.get(), &orbelio::CameraTools::sceneChanged);
     connectViewport(model, *bridge);
@@ -377,7 +385,7 @@ int runViewer(QGuiApplication& app, Options options) {
                                                 .outputRoot = options.localOutputRoot});
         qInfo("Orbelio local inspection pipe: %s", qPrintable(inspection->endpoint()));
     }
-    showWindow(*view, model, *bridge, options.modelPath, *cameraTools);
+    showWindow(*view, model, *bridge, options.modelPath, *cameraTools, closeGuard);
     watchResources(model, host, options);
     const int result = app.exec();
     releaseWindow(*view);
