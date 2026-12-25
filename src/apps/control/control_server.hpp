@@ -4,9 +4,11 @@
 
 #include <QJsonObject>
 #include <QLocalServer>
+#include <QPointer>
 #include <QString>
 #include <deque>
 #include <optional>
+#include <vector>
 
 namespace orbelio {
 class AppModel;
@@ -59,7 +61,11 @@ private:
     QJsonObject getArtifact(const QJsonObject& args) const;
     void acceptCapture(const FrameReport& report, const QString& error);
     void encodeCapture(std::shared_ptr<const FrameCapture> image);
-    void publishArtifact(QByteArray bytes);
+    void publishArtifact(QByteArray bytes, bool alreadyWritten = false);
+    void finalizeArtifact(QByteArray bytes);
+    bool deferOperationWait(QLocalSocket& connection, const QJsonObject& request);
+    void notifyOperationWaiters(const QString& operationId);
+    void sendReply(QLocalSocket& connection, const QJsonObject& reply);
     std::optional<QJsonObject> replay(const QString& method, const QJsonObject& args) const;
     std::optional<QJsonObject> admission(const QString& method,
                                          const QJsonObject& args,
@@ -122,6 +128,13 @@ private:
     std::deque<Artifact> artifacts_;
     std::optional<Completed> captureSource_;
     std::uint64_t captureId_ = 0;
+
+    struct OperationWaiter {
+        QPointer<QLocalSocket> socket;
+        QString operationId;
+    };
+
+    std::vector<OperationWaiter> operationWaiters_;
     std::size_t clients_ = 0;
     QLocalServer server_;
 };

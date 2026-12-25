@@ -141,6 +141,40 @@ ColumnLayout {
                 onClicked: editor.gaussianSelection.clear()
             }
         }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            UiButton {
+                objectName: "rectSelectToolButton"
+                text: "框选"
+                outlined: true
+                selected: !(editor.lassoTool ?? false)
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                textSize: 12
+                onClicked: if ("lassoTool" in editor) editor.lassoTool = false
+            }
+            UiButton {
+                objectName: "lassoSelectToolButton"
+                text: "套索 (L)"
+                outlined: true
+                selected: editor.lassoTool ?? false
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                textSize: 12
+                onClicked: if ("lassoTool" in editor) editor.lassoTool = true
+            }
+            UiButton {
+                objectName: "selectAllGaussiansButton"
+                text: "全选"
+                outlined: true
+                enabled: panel.editReady
+                Layout.preferredWidth: 52
+                Layout.preferredHeight: 28
+                textSize: 12
+                onClicked: editor.gaussianSelection.selectAll()
+            }
+        }
         Text {
             text: panel.info.format === "FDU 4DGS" ? "FDU 源高斯" : panel.info.frameIndex != null ? "当前帧" : "静态模型"
             color: editor.muted

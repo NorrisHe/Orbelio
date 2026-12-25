@@ -220,6 +220,64 @@ GaussianSelection selectGaussianCenters(const FrameState& frame,
     return result;
 }
 
+namespace {
+bool pointInPolygon(const std::array<double, 2>& point, std::span<const std::array<float, 2>> polygon) {
+    bool inside = false;
+    const std::size_t n = polygon.size();
+    for (std::size_t i = 0, j = n - 1; i < n; j = i++) {
+        const double xi = polygon[i][0];
+        const double yi = polygon[i][1];
+        const double xj = polygon[j][0];
+        const double yj = polygon[j][1];
+        if ((yi > point[1]) != (yj > point[1])) {
+            const double intersectX = (xj - xi) * (point[1] - yi) / (yj - yi) + xi;
+            if (point[0] < intersectX) {
+                inside = !inside;
+            }
+        }
+    }
+    return inside;
+}
+} // namespace
+
+GaussianSelection selectGaussianCentersInPolygon(const FrameState& frame,
+                                                 std::span<const std::array<float, 2>> polygon,
+                                                 std::size_t maxHits,
+                                                 std::stop_token stop) {
+    GaussianSelection result;
+    if (polygon.size() < 3) {
+        return result;
+    }
+    float minX = polygon.front()[0];
+    float maxX = minX;
+    float minY = polygon.front()[1];
+    float maxY = minY;
+    for (const auto& pt : polygon) {
+        if (!std::isfinite(pt[0]) || !std::isfinite(pt[1])) {
+            return result;
+        }
+        minX = std::min(minX, pt[0]);
+        maxX = std::max(maxX, pt[0]);
+        minY = std::min(minY, pt[1]);
+        maxY = std::max(maxY, pt[1]);
+    }
+    const SelectionRectangle bounds{{minX, minY}, {maxX, maxY}};
+    result.status = visitProjectedCenters(frame, bounds, stop, [&](std::size_t id, const auto& hit) {
+        if (!pointInPolygon(hit, polygon)) {
+            return true;
+        }
+        if (result.sourceIndices.size() == maxHits) {
+            return false;
+        }
+        result.sourceIndices.push_back(id);
+        return true;
+    });
+    if (result.status != SelectionStatus::Complete) {
+        result.sourceIndices.clear();
+    }
+    return result;
+}
+
 GaussianSelection pickGaussianCenter(const FrameState& frame,
                                      std::array<float, 2> pixel,
                                      float radius,
@@ -336,6 +394,46 @@ std::optional<CenterBounds> gaussianVisibleCenterBounds(const FrameState& frame,
         }
     }
     return bounds;
+}
+
+std::vector<ProjectedLineSegment> gaussianSelectionBoxEdges(const FrameState& frame,
+                                                            const CenterBounds& bounds) {
+    if (!frame.width || !frame.height) {
+        return {};
+    }
+    const auto camera = cameraView(frame.camera, frame.width, frame.height);
+    const auto& lo = bounds.minimum;
+    const auto& hi = bounds.maximum;
+    std::array<std::optional<std::array<float, 2>>, 8> projected{};
+    for (std::size_t i = 0; i < 8; ++i) {
+        const std::array<float, 3> corner{
+            (i & 1u) ? hi[0] : lo[0], (i & 2u) ? hi[1] : lo[1], (i & 4u) ? hi[2] : lo[2]};
+        if (const auto pixel = projectCenter(corner, camera)) {
+            projected[i] = std::array{float((*pixel)[0] / frame.width), float((*pixel)[1] / frame.height)};
+        }
+    }
+    static constexpr std::array<std::array<std::size_t, 2>, 12> edges{{
+        {0, 1},
+        {2, 3},
+        {4, 5},
+        {6, 7},
+        {0, 2},
+        {1, 3},
+        {4, 6},
+        {5, 7},
+        {0, 4},
+        {1, 5},
+        {2, 6},
+        {3, 7},
+    }};
+    std::vector<ProjectedLineSegment> result;
+    result.reserve(edges.size());
+    for (const auto [a, b] : edges) {
+        if (projected[a] && projected[b]) {
+            result.push_back({*projected[a], *projected[b]});
+        }
+    }
+    return result;
 }
 
 std::optional<std::array<float, 2>> gaussianViewportPosition(const FrameState& frame,
