@@ -1,6 +1,9 @@
 #include "read_dynamic_npz.hpp"
 #include "model_decode_internal.hpp"
 #include "model_npy.hpp"
+#include <algorithm>
+#include <cmath>
+#include <mutex>
 #include <numbers>
 
 namespace orbelio::detail {
@@ -53,6 +56,14 @@ public:
             require(std::isfinite(value) && std::abs(value) <= StaticScene::coordinateLimit,
                     "Nonfinite/out-of-range Gaussian parameter");
         }
+        auto minScale = std::max({scales_[0], scales_[1], scales_[2]});
+        auto maxScale = minScale;
+        for (std::size_t i = 1; i < count_; ++i) {
+            const auto axisMax = std::max({scales_[i * 3], scales_[i * 3 + 1], scales_[i * 3 + 2]});
+            minScale = std::min(minScale, axisMax);
+            maxScale = std::max(maxScale, axisMax);
+        }
+        logScaleRange_ = std::array{minScale, maxScale};
     }
 
     std::string_view asset() const override { return asset_; }
@@ -77,8 +88,49 @@ public:
         std::ranges::copy(opacities_, scene.opacityLogits.begin());
         for (auto& color : scene.sh0) {
             color = (color - .5f) / shDc;
+            require(std::isfinite(color) && std::abs(color) <= StaticScene::coordinateLimit,
+                    "Nonfinite/out-of-range Gaussian parameter");
         }
-        finishDecodedScene(scene);
+        if (index == 0) {
+            finishDecodedScene(scene);
+            std::scoped_lock lock(framingMutex_);
+            cachedFraming_ = std::pair{scene.center, scene.radius};
+            return scene;
+        }
+        // Subsequent playback frames skip redundant validation/scale-range scans of static scales/opacities
+        // and O(N) nth_element robust framing, computing exact CenterBounds in one linear pass.
+        CenterBounds exact{{scene.positions[0], scene.positions[1], scene.positions[2]},
+                           {scene.positions[0], scene.positions[1], scene.positions[2]}};
+        for (std::size_t i = 0; i < count_; ++i) {
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto coord = scene.positions[i * 3 + axis];
+                require(std::isfinite(coord) && std::abs(coord) <= StaticScene::coordinateLimit,
+                        "Nonfinite/out-of-range Gaussian parameter");
+                exact.minimum[axis] = std::min(exact.minimum[axis], coord);
+                exact.maximum[axis] = std::max(exact.maximum[axis], coord);
+            }
+            normalizeRotation(scene, i);
+        }
+        scene.centerBounds = exact;
+        scene.logScaleRange = logScaleRange_;
+        std::optional<std::pair<std::array<float, 3>, float>> framing;
+        {
+            std::scoped_lock lock(framingMutex_);
+            framing = cachedFraming_;
+        }
+        if (framing) {
+            scene.center = framing->first;
+            scene.radius = framing->second;
+        } else {
+            std::array<float, 3> halfExtent{};
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                scene.center[axis] = (exact.minimum[axis] + exact.maximum[axis]) * .5f;
+                halfExtent[axis] = (exact.maximum[axis] - exact.minimum[axis]) * .5f;
+            }
+            scene.radius = std::max(.01f, std::hypot(halfExtent[0], halfExtent[1], halfExtent[2]));
+        }
+        const auto bytes = count_ * baseFloatCount * sizeof(float);
+        scene.memory.shrinkTo(bytes);
         return scene;
     }
 
@@ -105,6 +157,9 @@ private:
     MemoryBudget::Reservation parameters_;
     std::vector<float> scales_;
     std::vector<float> opacities_;
+    std::array<float, 2> logScaleRange_{0.f, 0.f};
+    mutable std::mutex framingMutex_;
+    mutable std::optional<std::pair<std::array<float, 3>, float>> cachedFraming_;
     std::size_t frames_ = 0;
     std::size_t count_ = 0;
 };

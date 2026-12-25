@@ -77,8 +77,20 @@ std::vector<VkPhysicalDevice> VulkanHost::enumeratePhysicalDevices() const {
 
 std::optional<VulkanHost::Admission> VulkanHost::probeAdmission(VkPhysicalDevice physical) const {
     Admission admission{};
-    vkGetPhysicalDeviceProperties(physical, &admission.properties);
+    auto subgroup =
+        vkInfo<VkPhysicalDeviceSubgroupProperties>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES);
+    auto properties2 = vkInfo<VkPhysicalDeviceProperties2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2);
+    properties2.pNext = &subgroup;
+    vkGetPhysicalDeviceProperties2(physical, &properties2);
+    admission.properties = properties2.properties;
     if (admission.properties.apiVersion < VK_API_VERSION_1_3) {
+        return std::nullopt;
+    }
+    constexpr VkSubgroupFeatureFlags requiredSubgroupOps =
+        VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT;
+    if ((subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) == 0 ||
+        (subgroup.supportedOperations & requiredSubgroupOps) != requiredSubgroupOps ||
+        subgroup.subgroupSize < 4 || subgroup.subgroupSize > 64) {
         return std::nullopt;
     }
 
