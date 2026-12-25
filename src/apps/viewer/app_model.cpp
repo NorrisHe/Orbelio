@@ -397,6 +397,7 @@ void AppModel::loadModel(const QString& path, bool allowRelated) {
     if (deviceLost_) {
         return;
     }
+    lastRenderFailure_ = RenderFailure::None;
     sequencePlayer_.setPlaying(false);
     if (modelRead_) {
         modelRead_->request_stop();
@@ -646,6 +647,7 @@ void AppModel::refreshPerformancePanel(const FrameReport& report) {
 }
 
 void AppModel::acceptFrame(const FrameReport& report, const QString& error) {
+    lastRenderFailure_ = error.isEmpty() ? RenderFailure::None : report.frame.failure;
     if (report.frame.failure == RenderFailure::DeviceLost) {
         deviceLost_ = true;
         unloadModel();

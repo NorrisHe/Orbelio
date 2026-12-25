@@ -167,7 +167,11 @@ std::optional<CameraState> savedOpeningCamera(const QString& path) {
 }
 
 std::optional<CameraState> authoredOpeningCamera(const QString& path) {
-    QFile source(path + ".camera.json");
+    const QFileInfo info(path + ".camera.json");
+    if (info.isSymLink() || info.isJunction() || !info.isFile()) {
+        return {};
+    }
+    QFile source(info.filePath());
     if (!source.open(QIODevice::ReadOnly)) {
         return {};
     }

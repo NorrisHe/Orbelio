@@ -46,12 +46,26 @@ constexpr qsizetype maxArtifactBytes = 8 * 1024 * 1024;
 constexpr std::size_t retainedArtifacts = 4;
 constexpr std::size_t rgbaChannels = 4;
 
+bool isReservedDeviceName(const QString& segment) {
+    const auto dot = segment.indexOf('.');
+    const auto stem = (dot >= 0 ? segment.left(dot) : segment).toUpper();
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL") {
+        return true;
+    }
+    if (stem.size() == 4 && (stem.startsWith("COM") || stem.startsWith("LPT"))) {
+        const auto digit = stem[3];
+        return digit >= '1' && digit <= '9';
+    }
+    return false;
+}
+
 QString cleanRelativePath(QString relative) {
     relative.replace('\\', '/');
     const auto segments = relative.split('/');
     if (relative.size() > 1024 || relative.contains(':') || relative.contains(QChar(0)) ||
         std::ranges::any_of(segments, [](const QString& part) {
-            return part.isEmpty() || part == "." || part == ".." || part.endsWith('.') || part.endsWith(' ');
+            return part.isEmpty() || part == "." || part == ".." || part.endsWith('.') ||
+                   part.endsWith(' ') || isReservedDeviceName(part);
         })) {
         return {};
     }
@@ -60,7 +74,19 @@ QString cleanRelativePath(QString relative) {
 
 bool underRoot(const QString& root, const QString& path) {
     const QString prefix = root.endsWith('/') ? root : root + '/';
+#ifdef Q_OS_WIN
+    return path.startsWith(prefix, Qt::CaseInsensitive);
+#else
     return path.startsWith(prefix);
+#endif
+}
+
+bool sameRoot(const QString& root, const QString& path) {
+#ifdef Q_OS_WIN
+    return path.compare(root, Qt::CaseInsensitive) == 0;
+#else
+    return path == root;
+#endif
 }
 
 bool redirectedPath(const QString& root, const QString& relative) {
@@ -110,7 +136,7 @@ QString allowedOutputPath(const QString& root, const QString& requested, const Q
     const auto parent = file.dir().canonicalPath();
     const auto path = QDir(parent).filePath(file.fileName());
     const QFileInfo destination(path);
-    if ((parent != root && !underRoot(root, parent)) || !QFileInfo(parent).isDir() ||
+    if ((!sameRoot(root, parent) && !underRoot(root, parent)) || !QFileInfo(parent).isDir() ||
         destination.isSymLink() || destination.isJunction() ||
         (destination.exists() && !destination.isFile()) ||
         file.suffix().compare(suffix, Qt::CaseInsensitive)) {
@@ -151,11 +177,18 @@ QJsonObject success(QJsonObject payload) {
     return payload;
 }
 
+bool isRetryableError(std::string_view code) {
+    return code == "BUSY" || code == "CONFLICT" || code == "STALE_SCENE" || code == "SNAPSHOT_EXPIRED";
+}
+
 QJsonObject failure(const char* code, const char* message) {
     return {{"schemaVersion", schemaVersion},
             {"ok", false},
             {"error",
-             QJsonObject{{"code", code}, {"message", message}, {"retryable", false}, {"traceId", newId()}}}};
+             QJsonObject{{"code", code},
+                         {"message", message},
+                         {"retryable", isRetryableError(code)},
+                         {"traceId", newId()}}}};
 }
 
 bool allowedKeys(const QJsonObject& object, std::initializer_list<QStringView> names) {
@@ -289,8 +322,8 @@ ControlServer::ControlServer(AppModel& model,
                              IExecutor& completions,
                              const Permissions& permissions)
     : model_(model), viewport_(viewport), bridge_(bridge), worker_(worker), completions_(completions),
-      cameraWrites_(permissions.cameraWrites || permissions.renderWrites),
-      renderWrites_(permissions.renderWrites),
+      cameraWrites_(permissions.cameraWrites || permissions.renderWrites || !permissions.sceneRoot.isEmpty()),
+      renderWrites_(permissions.renderWrites || !permissions.sceneRoot.isEmpty()),
       sceneRoot_(permissions.sceneRoot.isEmpty() ? QString{}
                                                  : QFileInfo(permissions.sceneRoot).canonicalFilePath()),
       outputRoot_(permissions.outputRoot.isEmpty() ? QString{}
@@ -301,7 +334,8 @@ ControlServer::ControlServer(AppModel& model,
                                        : cameraWrites_       ? "camera-"
                                                              : "") +
                                       (outputRoot_.isEmpty() ? "" : "artifact-") + "control-" + instanceId_),
-      observedCamera_(viewport.camera()), observedRender_(viewport.renderSettings()) {
+      sceneId_(viewport.hasScene() ? newId() : QString{}), observedCamera_(viewport.camera()),
+      observedRender_(viewport.renderSettings()) {
 #if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
     throw std::runtime_error("User-restricted local inspection is currently available on Windows and Linux");
 #endif
@@ -314,8 +348,12 @@ ControlServer::ControlServer(AppModel& model,
     QObject::connect(&model_, &AppModel::sceneChanged, &server_, [this] {
         sceneId_ = viewport_.hasScene() ? newId() : QString{};
         completed_.reset();
-        if (pending_ && !pending_->sceneGeneration) {
-            finishOperation("superseded", "STALE_SCENE", "The viewport scene changed");
+        if (pending_) {
+            if (model_.lastRenderFailure() == RenderFailure::DeviceLost) {
+                finishOperation("failed", "DEVICE_LOST", "The Vulkan device was lost");
+            } else if (!pending_->sceneGeneration) {
+                finishOperation("superseded", "STALE_SCENE", "The viewport scene changed");
+            }
         }
         observeCamera();
         observeRender();
@@ -384,14 +422,22 @@ void ControlServer::acceptConnections() {
         }
         ++clients_;
         connection->setReadBufferSize(maximumRequestBytes + 1);
-        QObject::connect(connection, &QLocalSocket::disconnected, &server_, [this, connection] {
-            --clients_;
-            connection->deleteLater();
+        QObject::connect(connection, &QObject::destroyed, &server_, [this] {
+            if (clients_ > 0) {
+                --clients_;
+            }
         });
+        QObject::connect(connection, &QLocalSocket::disconnected, connection, &QObject::deleteLater);
         QObject::connect(
             connection, &QLocalSocket::readyRead, &server_, [this, connection] { receive(*connection); });
-        QTimer::singleShot(connectionDeadlineMs, connection, [connection] { connection->abort(); });
+        QTimer::singleShot(connectionDeadlineMs, connection, [connection] {
+            connection->abort();
+            connection->deleteLater();
+        });
         receive(*connection);
+        if (connection->state() == QLocalSocket::UnconnectedState) {
+            connection->deleteLater();
+        }
     }
 }
 
@@ -403,9 +449,16 @@ void ControlServer::receive(QLocalSocket& connection) {
     connection.setProperty("answered", true);
     const auto line = connection.readLine(maximumRequestBytes + 2);
     const auto document = QJsonDocument::fromJson(line);
-    const auto reply = line.size() > maximumRequestBytes || !line.endsWith('\n') || !document.isObject()
-                           ? failure("INVALID_REQUEST", "Expected one bounded JSON request")
-                           : dispatch(document.object());
+    QJsonObject reply;
+    if (line.size() > maximumRequestBytes || !line.endsWith('\n') || !document.isObject()) {
+        reply = failure("INVALID_REQUEST", "Expected one bounded JSON request");
+    } else {
+        try {
+            reply = dispatch(document.object());
+        } catch (const std::exception&) {
+            reply = failure("CONFLICT", "The Viewer could not complete the local control command");
+        }
+    }
     connection.write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
     connection.disconnectFromServer();
 }
@@ -480,7 +533,12 @@ void ControlServer::observeTimeline() {
         if (player.commandRevision() != pending_->revision) {
             finishOperation("superseded", "CONFLICT", "The timeline changed before Seek completed");
         } else if (!player.error().isEmpty()) {
-            finishOperation("failed", "CONFLICT", "The requested timeline frame could not be loaded");
+            const auto failureKind = model_.lastRenderFailure();
+            finishOperation("failed",
+                            failureKind == RenderFailure::DeviceLost ? "DEVICE_LOST"
+                            : failureKind == RenderFailure::Capacity ? "BUDGET_EXCEEDED"
+                                                                     : "CONFLICT",
+                            "The requested timeline frame could not be loaded");
         }
     }
 }
@@ -599,7 +657,8 @@ std::optional<QJsonObject> ControlServer::admission(const QString& method,
     if (sceneId_.isEmpty() || args["sceneId"] != sceneId_ || args["viewportId"] != viewportId) {
         return failure("STALE_SCENE", "The requested viewport or scene is no longer current");
     }
-    if (model_.loadState() != "Ready" || !completed_ || (pending_ && !(replaceSeek && pending_->seekTime))) {
+    if (model_.isLoading() || !viewport_.hasScene() || !completed_ ||
+        (pending_ && !(replaceSeek && pending_->seekTime))) {
         return failure("BUSY", "Wait for the viewport or pending operation");
     }
     return {};
@@ -665,7 +724,12 @@ void ControlServer::observeScene() {
         if (pending_->method == openMethod && viewport_.hasScene()) {
             sceneId_ = pending_->previousSceneId;
         }
-        finishOperation("failed", "CONFLICT", "The Viewer could not open the authorized model");
+        const auto failureKind = model_.lastRenderFailure();
+        finishOperation("failed",
+                        failureKind == RenderFailure::DeviceLost ? "DEVICE_LOST"
+                        : failureKind == RenderFailure::Capacity ? "BUDGET_EXCEEDED"
+                                                                 : "CONFLICT",
+                        "The Viewer could not open the authorized model");
     }
 }
 
@@ -682,6 +746,7 @@ QJsonObject ControlServer::changeScene(const QString& method, const QJsonObject&
                               u"rootId",
                               u"relativePath",
                               u"replacePolicy"}) ||
+                    !args["rootId"].isString() || !args["relativePath"].isString() ||
                     !(policy.isUndefined() || policy == "reject_if_busy" || replace)
               : !allowedKeys(args, {u"instanceId", u"sceneId", u"requestId", u"expectedControlRevision"}))) {
         return failure("INVALID_REQUEST", "Invalid model operation");
@@ -692,7 +757,7 @@ QJsonObject ControlServer::changeScene(const QString& method, const QJsonObject&
     if (!open && (sceneId_.isEmpty() || args["sceneId"] != sceneId_)) {
         return failure("STALE_SCENE", "The requested scene is no longer current");
     }
-    context({});
+    refreshControlRevision();
     if (expected != QString::number(controlRevision_)) {
         return failure("CONFLICT", "The control revision changed");
     }
@@ -718,10 +783,12 @@ QJsonObject ControlServer::changeScene(const QString& method, const QJsonObject&
     if (model_.loadGeneration() == generation) {
         return failure("DEVICE_LOST", "The Viewer cannot open another model on this device");
     }
-    const auto accepted = acknowledge(method, args, "controlRevision", controlRevision_);
+    refreshControlRevision();
+    auto accepted = acknowledge(method, args, "controlRevision", controlRevision_);
     pending_->sceneGeneration = model_.loadGeneration();
     pending_->previousSceneId = previous;
     observeScene();
+    accepted["operation"] = operations_.back().result;
     bridge_.requestFrame();
     return accepted;
 }
@@ -768,6 +835,7 @@ QJsonObject ControlServer::createArtifact(const QString& method, const QJsonObje
         (!args["outputTarget"].isUndefined() &&
          (!args["outputTarget"].isObject() ||
           !allowedKeys(output, {u"outputRootId", u"relativePath", u"overwrite"}) ||
+          !output["outputRootId"].isString() || !output["relativePath"].isString() ||
           (!output["overwrite"].isUndefined() && !output["overwrite"].isBool())))) {
         return failure("INVALID_REQUEST", "Invalid artifact arguments");
     }
@@ -795,8 +863,9 @@ QJsonObject ControlServer::createArtifact(const QString& method, const QJsonObje
                     model_.sequencePlayer().playing() || !frame.submittedGaussians)) {
         return failure("BUSY", "Pause playback and wait for the requested snapshot readiness");
     }
-    if (capture && (frame.viewportHeight == 0 || std::size_t(frame.viewportWidth) * frame.viewportHeight >
-                                                     maxCaptureBytes / rgbaChannels)) {
+    if (capture &&
+        (frame.viewportWidth == 0 || frame.viewportHeight == 0 ||
+         std::uint64_t(frame.viewportWidth) * frame.viewportHeight > maxCaptureBytes / rgbaChannels)) {
         return failure("BUDGET_EXCEEDED", "The viewport is too large to capture");
     }
     auto result = acknowledge(method, args, "controlRevision", controlRevision_);
@@ -805,8 +874,12 @@ QJsonObject ControlServer::createArtifact(const QString& method, const QJsonObje
         captureId_ = viewport_.nextCaptureRequest();
         bridge_.requestFrame();
     } else {
-        publishArtifact(
-            cameraDocument(completed_->snapshot.camera, frame.viewportWidth, frame.viewportHeight));
+        try {
+            publishArtifact(
+                cameraDocument(completed_->snapshot.camera, frame.viewportWidth, frame.viewportHeight));
+        } catch (const std::exception&) {
+            finishOperation("failed", "CONFLICT", "The viewport camera could not be exported");
+        }
         result["operation"] = operations_.back().result;
     }
     return result;
@@ -839,7 +912,11 @@ void ControlServer::acceptCapture(const FrameReport& report, const QString& erro
     if (!image || image->requestId != captureId_) {
         return;
     }
-    if (frame.refining != expected.refining || frame.submittedGaussians != expected.submittedGaussians) {
+    const bool firstFrame = pending_->request["readyLevel"] == "first_frame";
+    if (firstFrame ? (frame.submittedGaussians < expected.submittedGaussians ||
+                      (!expected.refining && frame.refining))
+                   : (frame.refining != expected.refining ||
+                      frame.submittedGaussians != expected.submittedGaussians)) {
         finishOperation("failed", "SNAPSHOT_EXPIRED", "The renderer advanced beyond the requested snapshot");
         return;
     }
@@ -986,9 +1063,9 @@ QJsonObject ControlServer::changeTimeline(const QString& method, const QJsonObje
         }
         const auto targetTime = player.seekFrameTime(time);
         player.seek(time);
-        const auto response =
-            acknowledge(method, args, "timelineRevision", player.commandRevision(), targetTime);
+        auto response = acknowledge(method, args, "timelineRevision", player.commandRevision(), targetTime);
         observeTimeline();
+        response["operation"] = operations_.back().result;
         bridge_.requestFrame();
         return response;
     }
@@ -1115,23 +1192,38 @@ QJsonObject ControlServer::sceneSummary() const {
     return result;
 }
 
+QJsonObject ControlServer::controlState() const {
+    auto stableTimeline = timeline();
+    stableTimeline.remove("requestedTimeSeconds");
+    stableTimeline.remove("frameTimeSeconds");
+    stableTimeline.remove("frameIndex");
+    return {{"target", target()},
+            {"scene", sceneSummary()},
+            {"camera", cameraPose(viewport_.camera())},
+            {"timeline", stableTimeline},
+            {"render", render()}};
+}
+
+void ControlServer::refreshControlRevision() {
+    observeCamera();
+    observeRender();
+    const auto current = controlState();
+    if (current != lastControls_) {
+        lastControls_ = current;
+        ++controlRevision_;
+    }
+}
+
 QJsonObject ControlServer::context(const QJsonObject& args) {
     if (!allowedKeys(args, {u"instanceId", u"sections", u"fields"}) || !stringList(args["sections"], 6) ||
         !stringList(args["fields"], 32)) {
         return failure("INVALID_REQUEST", "Invalid context sections or fields");
     }
-    observeCamera();
-    observeRender();
-    auto state = QJsonObject{{"target", target()},
-                             {"scene", sceneSummary()},
+    refreshControlRevision();
+    auto state = QJsonObject{{"scene", sceneSummary()},
                              {"camera", cameraPose(viewport_.camera())},
                              {"timeline", timeline()},
                              {"render", render()}};
-    if (state != lastControls_) {
-        lastControls_ = state;
-        ++controlRevision_;
-    }
-    state.remove("target");
     state["capabilities"] = QJsonObject{{"profile",
                                          !sceneRoot_.isEmpty() ? "model"
                                          : renderWrites_       ? "viewport"
@@ -1188,7 +1280,10 @@ QJsonObject ControlServer::scene(const QJsonObject& args) const {
 
 QJsonObject ControlServer::performance(const QJsonObject& args) const {
     if (!allowedKeys(args, {u"instanceId", u"sceneId", u"viewportId", u"view"}) ||
-        (!args["view"].isUndefined() && args["view"] != "summary")) {
+        (!args["view"].isUndefined() && !args["view"].isString())) {
+        return failure("INVALID_REQUEST", "Invalid performance request");
+    }
+    if (!args["view"].isUndefined() && args["view"] != "summary") {
         return failure("UNSUPPORTED_CAPABILITY", "This profile exposes the current performance summary");
     }
     if (sceneId_.isEmpty() || args["sceneId"] != sceneId_ || args["viewportId"] != viewportId) {

@@ -45,6 +45,8 @@ private:
     QJsonObject timeline() const;
     QJsonObject render() const;
     QJsonObject sceneSummary() const;
+    QJsonObject controlState() const;
+    void refreshControlRevision();
     void observeCamera();
     void observeRender();
     void observeTimeline();
