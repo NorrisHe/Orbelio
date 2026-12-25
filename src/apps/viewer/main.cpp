@@ -17,7 +17,6 @@
 #include <QThread>
 #include <QSettings>
 #include <QTimer>
-#include <QDebug>
 #include <algorithm>
 #include <iostream>
 #include <limits>

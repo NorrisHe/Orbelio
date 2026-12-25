@@ -5,7 +5,7 @@ target_link_libraries(orbelio_viewer_support PUBLIC orbelio_qt orbelio_vulkan Qt
 qt_add_executable(orbelio_viewer main.cpp)
 target_link_libraries(orbelio_viewer PRIVATE orbelio_viewer_support)
 set(viewer_icon_names Cube Camera CaretDown FrameCorners ArrowCounterClockwise ArrowClockwise
-    ArrowSquareOut Pulse BookmarkSimple Trash X FloppyDisk Check Eye EyeSlash Play Pause SkipBack SkipForward)
+    ArrowSquareOut Pulse BookmarkSimple Trash X FloppyDisk Check Play Pause SkipBack SkipForward)
 set(viewer_icons assets/icons/LICENSE)
 foreach(icon IN LISTS viewer_icon_names)
     list(APPEND viewer_icons assets/icons/${icon}.png assets/icons/${icon}-amber.png

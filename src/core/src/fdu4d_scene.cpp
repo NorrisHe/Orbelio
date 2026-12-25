@@ -121,8 +121,14 @@ double Fdu4dScene::advance(double time, double delta, bool loop) const {
     if (!loop) {
         return delta >= endTime - time ? endTime : time + delta;
     }
-    const auto remainder = std::fmod(delta, endTime - startTime);
-    return remainder >= endTime - time ? startTime + (remainder - (endTime - time)) : time + remainder;
+    const auto duration = endTime - startTime;
+    if (!(duration > 0)) {
+        return startTime;
+    }
+    const auto remainder = std::fmod(delta, duration);
+    const auto remaining = endTime - time;
+    const auto next = remainder >= remaining ? startTime + (remainder - remaining) : time + remainder;
+    return next >= endTime ? startTime : next;
 }
 
 std::optional<std::array<float, 3>> visibleFduCenter(const Fdu4dScene& scene,

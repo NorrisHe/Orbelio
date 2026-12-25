@@ -233,12 +233,14 @@ void bookmarkRenameUpdateAndFocusBounds() {
     require(std::abs(fixture.state.camera().yawDegrees - moved.yawDegrees) < 1e-3f,
             "Updated bookmark did not restore new camera pose");
 
+    const float priorSceneRadius = fixture.state.camera().sceneRadius;
     require(fixture.bridge.focusBounds(-1.0, -2.0, -3.0, 3.0, 2.0, 1.0),
             "ViewportBridge::focusBounds failed on valid bounds");
     const auto target = fixture.state.camera().target;
     require(std::abs(target[0] - 1.f) < 1e-4f && std::abs(target[1] - 0.f) < 1e-4f &&
-                std::abs(target[2] + 1.f) < 1e-4f,
-            "ViewportBridge::focusBounds did not center camera on bounds");
+                std::abs(target[2] + 1.f) < 1e-4f &&
+                std::abs(fixture.state.camera().sceneRadius - priorSceneRadius) < 1e-5f,
+            "ViewportBridge::focusBounds did not center camera or clobbered sceneRadius");
     require(!fixture.bridge.focusBounds(2.0, 0.0, 0.0, 1.0, 1.0, 1.0),
             "ViewportBridge::focusBounds accepted inverted bounds");
 }

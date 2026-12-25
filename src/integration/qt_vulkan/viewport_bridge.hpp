@@ -65,8 +65,6 @@ public:
     void requestFrame();
     void refreshCamera();
 
-    bool cameraTransitionsEnabled() const { return cameraTransitionsEnabled_; }
-
     void setCameraTransitionsEnabled(bool enabled);
     void setTransitionDurationMs(int durationMs);
 

@@ -218,6 +218,7 @@ ColumnLayout {
         Layout.preferredHeight: 34
         enabled: panel.sceneReady && panel.tools !== null && panel.bookmarkList.length < 16
         onClicked: {
+            panel.editingIndex = -1
             editor.clearMovement()
             panel.tools.saveBookmark()
         }
@@ -352,8 +353,7 @@ ColumnLayout {
                 Accessible.name: "删除 " + bookmarkRow.modelData
                 width: 26; height: 32
                 onClicked: {
-                    if (panel.editingIndex === bookmarkRow.index)
-                        panel.editingIndex = -1
+                    panel.editingIndex = -1
                     panel.tools.removeBookmark(bookmarkRow.index)
                 }
             }

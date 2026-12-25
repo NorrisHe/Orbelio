@@ -22,11 +22,6 @@ public:
         edits_ = std::move(document);
     }
 
-    void setPreviewTransforms(std::shared_ptr<const GaussianTransforms> preview) {
-        previewTransforms_ = std::move(preview);
-        previewVersion_ = sceneVersion_;
-    }
-
     void setDragPreview(std::optional<GaussianDragPreview> preview) {
         dragPreview_ = std::move(preview);
         dragPreviewVersion_ = sceneVersion_;
@@ -211,8 +206,7 @@ public:
                 .width = std::max(1u, width),
                 .height = std::max(1u, height),
                 .renderSettings = renderSettings_,
-                .transforms = previewTransforms_ && previewVersion_ == sceneVersion_ ? previewTransforms_
-                                                                                     : layer.transforms,
+                .transforms = layer.transforms,
                 .crop = layer.crop,
                 .dragPreview =
                     dragPreview_ && dragPreviewVersion_ == sceneVersion_ ? dragPreview_ : std::nullopt,
@@ -232,8 +226,6 @@ private:
     bool sequenceIsTracked_ = false;
     RenderSettings renderSettings_;
     std::shared_ptr<const GaussianEditDocument> edits_;
-    std::shared_ptr<const GaussianTransforms> previewTransforms_;
-    std::uint64_t previewVersion_ = 0;
     std::optional<GaussianDragPreview> dragPreview_;
     std::uint64_t dragPreviewVersion_ = 0;
 };

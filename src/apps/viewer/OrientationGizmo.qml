@@ -7,6 +7,7 @@ Item {
     objectName: "orientationGizmo"
     Accessible.name: "三维方向指示器"
     visible: appModel.hasScene && typeof viewportBridge !== "undefined"
+    onVisibleChanged: if (visible) stems.requestPaint()
     width: 88
     height: 88
     anchors.right: parent.right

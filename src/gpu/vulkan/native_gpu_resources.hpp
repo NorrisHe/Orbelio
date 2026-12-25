@@ -66,10 +66,6 @@ void nativeMemoryBarrier(VkCommandBuffer command,
                          VkAccessFlags sourceAccess,
                          VkPipelineStageFlags destinationStage,
                          VkAccessFlags destinationAccess);
-void nativeImageBarrier(VkCommandBuffer command,
-                        VkPipelineStageFlags sourceStage,
-                        VkPipelineStageFlags destinationStage,
-                        const VkImageMemoryBarrier& barrier);
 void nativeImageBarriers(VkCommandBuffer command,
                          VkPipelineStageFlags sourceStage,
                          VkPipelineStageFlags destinationStage,

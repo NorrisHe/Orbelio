@@ -182,6 +182,8 @@ void main() {
     normals[index] = vec4(facingNormal(rotation,scales,camera.clipping.z!=0 ? p.forward.xyz : relative),0);
 #endif
     keys[index] = floatBitsToUint(point.z);
-    if ((p.controls.w & 2u) != 0) atomicAdd(counters[0],1);
-    if ((p.controls.w & 8u) != 0) collectDiagnostics(mean,radius,shape,opacity,cutoffPower);
+    if ((p.controls.w & 2u) != 0) {
+        atomicAdd(counters[0], 1);
+        collectDiagnostics(mean, radius, shape, opacity, cutoffPower);
+    }
 }

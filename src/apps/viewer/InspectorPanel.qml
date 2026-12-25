@@ -35,9 +35,14 @@ ColumnLayout {
         return clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055
     }
     function syncColorSwatchFromFields() {
-        const r = Number(translationFields.itemAt(0)?.text ?? "")
-        const g = Number(translationFields.itemAt(1)?.text ?? "")
-        const b = Number(translationFields.itemAt(2)?.text ?? "")
+        const t0 = (translationFields.itemAt(0)?.text ?? "").trim()
+        const t1 = (translationFields.itemAt(1)?.text ?? "").trim()
+        const t2 = (translationFields.itemAt(2)?.text ?? "").trim()
+        if (!t0 || !t1 || !t2)
+            return
+        const r = Number(t0)
+        const g = Number(t1)
+        const b = Number(t2)
         if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)
             && r >= 0 && r <= 1 && g >= 0 && g <= 1 && b >= 0 && b <= 1) {
             selectedBaseColor = Qt.rgba(linearToSrgb(r), linearToSrgb(g), linearToSrgb(b), 1)
@@ -251,9 +256,12 @@ ColumnLayout {
                     onTextEdited: {
                         panel.invalidEditInput = false
                         if (transformMode.currentIndex === 3 && index === 0) {
-                            const parsed = Number(text)
-                            if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1)
-                                panel.opacitySliderValue = parsed
+                            const trimmed = text.trim()
+                            if (trimmed !== "") {
+                                const parsed = Number(trimmed)
+                                if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1)
+                                    panel.opacitySliderValue = parsed
+                            }
                         } else if (transformMode.currentIndex === 4) {
                             panel.syncColorSwatchFromFields()
                         }
@@ -279,17 +287,26 @@ ColumnLayout {
                 stepSize: 0.01
                 enabled: panel.selectionEditable
                 value: panel.opacitySliderValue
+                property bool draggingPreview: false
                 onMoved: {
                     panel.opacitySliderValue = value
                     const field = translationFields.itemAt(0)
                     if (field)
                         field.text = value.toFixed(2)
-                    editor.gaussianSelection?.previewOpacity(value)
+                    if (pressed) {
+                        draggingPreview = true
+                        editor.gaussianSelection?.previewOpacity(value)
+                    } else if (panel.selectionEditable) {
+                        editor.gaussianSelection?.setOpacity(value)
+                    }
                 }
                 onPressedChanged: {
-                    if (!pressed && panel.selectionEditable) {
-                        editor.gaussianSelection?.clearAttributePreview()
-                        editor.gaussianSelection?.setOpacity(value)
+                    if (!pressed && draggingPreview) {
+                        draggingPreview = false
+                        if (panel.selectionEditable)
+                            editor.gaussianSelection?.setOpacity(value)
+                        else
+                            editor.gaussianSelection?.clearAttributePreview()
                     }
                 }
                 background: Rectangle {

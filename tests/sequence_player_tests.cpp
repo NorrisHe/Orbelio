@@ -793,6 +793,10 @@ void playbackRateLoopRangeAndFailureReset() {
     require(player.setLoopStart(.2) && player.setLoopEnd(.5) && player.hasLoopRange(),
             "Failed to configure valid A-B loop range");
     require(!player.setLoopEnd(.1), "Loop end before loop start was accepted");
+    player.clearLoopRange();
+    require(!player.setLoopStart(player.endTime()) && !player.hasLoopRange(),
+            "Zero-length loop range at endTime was accepted");
+    require(player.setLoopStart(.2) && player.setLoopEnd(.5), "Could not re-apply A-B loop range");
     player.setLooping(true);
     player.setPlaying(true);
     require(std::abs(player.requestedTime() - .2) < 1e-6, "Playing did not start at loopStartTime");

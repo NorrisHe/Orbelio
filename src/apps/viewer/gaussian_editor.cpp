@@ -319,33 +319,29 @@ bool GaussianEditor::hideSelection() { return suppressSelection(GaussianVisibili
 
 bool GaussianEditor::deleteSelection() { return suppressSelection(GaussianVisibility::Deleted); }
 
-bool GaussianEditor::selectAll() {
-    if (drag_ || busy() || !viewport_.hasScene()) {
-        return false;
-    }
-    const auto previous = selected_;
-    selected_.clear();
-    if (invertSelection()) {
-        return true;
-    }
-    selected_ = previous;
-    return false;
-}
+bool GaussianEditor::selectAll() { return selectVisible(false); }
 
-bool GaussianEditor::invertSelection() {
+bool GaussianEditor::invertSelection() { return selectVisible(true); }
+
+bool GaussianEditor::selectVisible(bool invert) {
     if (drag_ || busy() || !viewport_.hasScene()) {
         return false;
     }
+    clearAttributePreview();
     const auto state = frame();
     const auto* spatial = state.fdu4d ? &state.fdu4d->spatial : state.scene.get();
     if (!spatial) {
         return false;
     }
-    const auto scope = viewport_.editScope();
-    const auto edits = viewport_.edits(scope);
-    std::vector<std::size_t> inverted;
+    const auto editScope = viewport_.editScope();
+    const auto selScope = viewport_.selectionScope();
+    const auto edits = viewport_.edits(editScope);
+    const std::span<const std::size_t> exclude = (invert && selectionScope_ == selScope)
+                                                     ? std::span<const std::size_t>(selected_)
+                                                     : std::span<const std::size_t>{};
+    std::vector<std::size_t> result;
     const auto total = spatial->count();
-    inverted.reserve(std::min(total, gaussianEditPointLimit));
+    result.reserve(std::min(total, gaussianEditPointLimit));
     const auto& crop = edits.crop;
     const auto& transforms = edits.transforms;
     const bool sequentialIds = !(state.fdu4d && state.fdu4d->pageSource);
@@ -362,10 +358,10 @@ bool GaussianEditor::invertSelection() {
             id = sampledGaussian(i, spatial->sourceCount(), total);
         }
         if (sequentialIds) {
-            while (selIdx < selected_.size() && selected_[selIdx] < id) {
+            while (selIdx < exclude.size() && exclude[selIdx] < id) {
                 ++selIdx;
             }
-            if (selIdx < selected_.size() && selected_[selIdx] == id) {
+            if (selIdx < exclude.size() && exclude[selIdx] == id) {
                 continue;
             }
             if (crop) {
@@ -386,7 +382,7 @@ bool GaussianEditor::invertSelection() {
                 }
             }
         } else {
-            if (std::ranges::binary_search(selected_, id)) {
+            if (!exclude.empty() && std::ranges::binary_search(exclude, id)) {
                 continue;
             }
             if (crop && !std::ranges::binary_search(*crop, id)) {
@@ -399,17 +395,17 @@ bool GaussianEditor::invertSelection() {
                 }
             }
         }
-        if (inverted.size() >= gaussianEditPointLimit) {
-            error_ = QStringLiteral("反选结果超出选区上限");
+        if (result.size() >= gaussianEditPointLimit) {
+            error_ = invert ? QStringLiteral("反选结果超出选区上限") : QStringLiteral("全选结果超出选区上限");
             Q_EMIT changed();
             return false;
         }
-        inverted.push_back(id);
+        result.push_back(id);
     }
-    std::ranges::sort(inverted);
-    inverted.erase(std::ranges::unique(inverted).begin(), inverted.end());
-    selected_ = std::move(inverted);
-    selectionScope_ = scope;
+    std::ranges::sort(result);
+    result.erase(std::ranges::unique(result).begin(), result.end());
+    selected_ = std::move(result);
+    selectionScope_ = selScope;
     error_.clear();
     updateCentroid();
     updateMarkers();
@@ -638,6 +634,7 @@ bool GaussianEditor::commitLayer(std::optional<double> scope,
 
 void GaussianEditor::undo() {
     cancelDrag();
+    clearAttributePreview();
     if (undo_.empty()) {
         return;
     }
@@ -653,6 +650,7 @@ void GaussianEditor::undo() {
 
 void GaussianEditor::redo() {
     cancelDrag();
+    clearAttributePreview();
     if (redo_.empty()) {
         return;
     }
@@ -802,18 +800,6 @@ bool GaussianEditor::beginDrag(int kind, QPointF location, int axis) {
     return true;
 }
 
-void GaussianEditor::setDragAxis(int axis) {
-    if (!drag_ || drag_->kind == scaleHandle) {
-        return;
-    }
-    const int next = (axis >= 0 && axis <= 2) ? axis : -1;
-    if (drag_->axis == next) {
-        return;
-    }
-    drag_->axis = next;
-    recomputeDrag();
-}
-
 void GaussianEditor::toggleDragAxis(int axis) {
     if (!drag_ || drag_->kind == scaleHandle || axis < 0 || axis > 2) {
         return;
@@ -945,7 +931,7 @@ void GaussianEditor::recomputeDrag() {
     if (delta == GaussianTransform{}) {
         viewport_.setDragPreview(std::nullopt);
     } else {
-        viewport_.setDragPreview(GaussianDragPreview{drag.selectedIds, delta, {}, {}, ++previewSerial_});
+        viewport_.setDragPreview(GaussianDragPreview{drag.selectedIds, delta, {}, ++previewSerial_});
     }
     if (deltaChanged) {
         updateMarkers();
@@ -987,7 +973,7 @@ void GaussianEditor::previewOpacity(double opacity) {
     }
     auto ids = std::make_shared<const std::vector<std::size_t>>(selected_);
     attributePreviewActive_ = true;
-    viewport_.setDragPreview(GaussianDragPreview{std::move(ids), {}, float(opacity), {}, ++previewSerial_});
+    viewport_.setDragPreview(GaussianDragPreview{std::move(ids), {}, float(opacity), ++previewSerial_});
     Q_EMIT renderRequested();
 }
 
@@ -1032,14 +1018,15 @@ void GaussianEditor::observeFrame(const FrameStats& stats) {
     height_ = stats.viewportHeight;
     if (!selected_.empty()) {
         const auto previous = markers_;
+        const auto previousEdges = selectionBoxEdges_;
         const auto previousPivot = pivot_;
         const auto previousBounds = selectionBounds_;
         if (centroidVersion_ != stats.sceneVersion) {
             updateCentroid();
         }
         updateMarkers();
-        if (editScopeChanged || markers_ != previous || pivot_ != previousPivot ||
-            selectionBounds_ != previousBounds) {
+        if (editScopeChanged || markers_ != previous || selectionBoxEdges_ != previousEdges ||
+            pivot_ != previousPivot || selectionBounds_ != previousBounds) {
             Q_EMIT changed();
         }
     } else if (editScopeChanged) {
@@ -1053,6 +1040,7 @@ void GaussianEditor::select(QPointF first, QPointF last, int change, double clic
         !std::isfinite(last.x()) || !std::isfinite(last.y()) || !std::isfinite(clickRadius)) {
         return;
     }
+    clearAttributePreview();
     const auto selectionScope = viewport_.selectionScope();
     if (selectionScope_ != selectionScope) {
         clear();
@@ -1105,6 +1093,7 @@ void GaussianEditor::selectLasso(const QVariantList& points, int change) {
         change > reduceSelection || points.size() < 3) {
         return;
     }
+    clearAttributePreview();
     std::vector<std::array<float, 2>> polygon;
     polygon.reserve(std::size_t(points.size()));
     for (const auto& entry : points) {

@@ -923,8 +923,10 @@ void deviceLossStopsPlaybackAndRejectsFurtherLoads() {
                 fixture.model->ioStatus().contains("Restart"),
             "Device loss was treated as a recoverable model-capacity error");
     fixture.model->loadModel(bikerPath);
-    require(fixture.worker.tasks.empty() && fixture.model->loadState() == "Error",
-            "A lost device retried rendering without a new device");
+    fixture.model->openFiles({});
+    require(fixture.worker.tasks.empty() && fixture.model->loadState() == "Error" &&
+                fixture.model->ioStatus().contains("device lost"),
+            "A lost device retried rendering or overwrote the device-lost status");
 }
 
 void editEqualityAndResetSemantics() {

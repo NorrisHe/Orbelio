@@ -17,7 +17,6 @@ class CameraTools final : public QObject {
     Q_PROPERTY(QStringList bookmarks READ bookmarks NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
-    Q_PROPERTY(QString screenshotSize READ screenshotSize NOTIFY changed)
 public:
     CameraTools(ViewportState& viewport, ViewportBridge& bridge, IExecutor& worker, IExecutor& completions);
     ~CameraTools() override;
@@ -28,7 +27,6 @@ public:
 
     QString status() const { return status_; }
 
-    QString screenshotSize() const;
     Q_INVOKABLE void saveBookmark();
     Q_INVOKABLE void restoreBookmark(int index);
     Q_INVOKABLE bool renameBookmark(int index, const QString& name);
@@ -41,7 +39,6 @@ public:
     void sceneChanged();
 Q_SIGNALS:
     void changed();
-    void focusPointMissed();
 
 private:
     void finishWrite(QString error);

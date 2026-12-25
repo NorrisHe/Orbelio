@@ -24,9 +24,9 @@ Rectangle {
     property bool perfOpen: false
     property bool inspectorOpen: false
     property int drawerTab: 2
-    readonly property bool bookmarksOpen: perfOpen && drawerTab === 1
     property bool selectionMode: false
     property bool lassoTool: false
+    onSelectionModeChanged: if (!selectionMode) gaussianSelection?.clearAttributePreview()
     readonly property var gaussianSelection: appModel.gaussianEditor ?? null
     property bool subDialogOpen: false
     property string toastText: ""
@@ -106,10 +106,6 @@ Rectangle {
         }
     }
 
-    function showOutputStatus(message) {
-        showToast(message, "info")
-    }
-
     function guardActionLabel(kind) {
         if (kind === "unload") return "卸载模型"
         if (kind === "close") return "关闭窗口"
@@ -121,9 +117,7 @@ Rectangle {
         const payload = pendingGuardPayload
         pendingGuardKind = ""
         pendingGuardPayload = null
-        if (kind === "openDialog") {
-            modelFileDialog.open()
-        } else if (kind === "openUrls") {
+        if (kind === "openUrls") {
             appModel.openFiles(payload)
         } else if (kind === "openRecent") {
             appModel.openRecentFile(payload)
@@ -291,7 +285,7 @@ Rectangle {
     Shortcut {
         sequences: [StandardKey.Open]
         enabled: !root.dialogOpen
-        onActivated: root.guardUnsavedEdits("openDialog", null)
+        onActivated: modelFileDialog.open()
     }
     Shortcut {
         sequences: [StandardKey.Undo]
@@ -392,7 +386,7 @@ Rectangle {
     }
     Shortcut {
         sequence: "?"
-        enabled: (root.globalShortcutsEnabled && !root.dialogOpen) || shortcutHelpDialog.visible
+        enabled: root.globalShortcutsEnabled || shortcutHelpDialog.visible
         onActivated: shortcutHelpDialog.visible ? shortcutHelpDialog.close() : shortcutHelpDialog.open()
     }
     // Timeline global shortcuts
@@ -551,8 +545,10 @@ Rectangle {
                 root.selectionMode = false
             const editMsg = appModel.gaussianEditStatus ?? ""
             if (editMsg !== "" && editMsg !== lastEditStatus) {
-                const failed = editMsg.indexOf("失败") >= 0
-                root.showToast(editMsg, failed ? "error" : "success", failed ? 0 : 3000)
+                const isError = editMsg.indexOf("失败") >= 0
+                const isWarning = !isError && editMsg.indexOf("无法") >= 0
+                root.showToast(editMsg, isError ? "error" : isWarning ? "warning" : "success",
+                               isError ? 0 : isWarning ? 5000 : 3000)
             }
             lastEditStatus = editMsg
         }
@@ -947,7 +943,7 @@ Rectangle {
             visible: !appModel.loading
             Layout.alignment: Qt.AlignHCenter
             text: "打开模型…"; glyph: "Cube"; primary: true; height: 42
-            onClicked: root.guardUnsavedEdits("openDialog", null)
+            onClicked: modelFileDialog.open()
         }
         Text {
             visible: !appModel.loading
@@ -1016,7 +1012,7 @@ Rectangle {
                     palette.buttonText: "#e2e8ee"; palette.highlight: "#394132"
                     palette.highlightedText: "#ddb263"
                     background: Rectangle { color: "#19212b"; border.color: "#41505d"; radius: 3 }
-                    MenuItem { text: "打开模型…"; onTriggered: root.guardUnsavedEdits("openDialog", null) }
+                    MenuItem { text: "打开模型…"; onTriggered: modelFileDialog.open() }
                     Menu {
                         id: recentFilesMenu
                         objectName: "recentFilesMenu"
@@ -1059,7 +1055,7 @@ Rectangle {
             UiButton {
                 objectName: "openModelButton"
                 text: "打开…"; glyph: "Cube"
-                onClicked: root.guardUnsavedEdits("openDialog", null)
+                onClicked: modelFileDialog.open()
             }
             RowLayout {
                 visible: appModel.loading && appModel.hasScene
@@ -1172,7 +1168,7 @@ Rectangle {
             anchors.centerIn: parent
             spacing: 12
             Text {
-                text: (root.gaussianSelection?.dragReadout ?? "")
+                text: (root.gaussianSelection?.dragHud?.readout ?? "")
                 color: root.ink
                 font.pixelSize: 12
                 font.family: "Consolas"
@@ -1311,9 +1307,9 @@ Rectangle {
               : timelineError ? root.formatStatus(appModel.timeline.error)
               : root.toastText
         severity: (loadError || timelineError) ? "error" : root.toastSeverity
-        showOpenAction: loadError
+        showOpenAction: loadError && !appModel.ioStatus.startsWith("Vulkan device lost:")
         dismissible: (loadError && appModel.hasScene) || (!loadError && !timelineError && root.toastText !== "")
-        onOpenRequested: root.guardUnsavedEdits("openDialog", null)
+        onOpenRequested: modelFileDialog.open()
         onDismissed: {
             if (loadError)
                 appModel.dismissError()
@@ -1338,6 +1334,7 @@ Rectangle {
         editor: root
         onSaveAndContinueRequested: {
             if (appModel.saveGaussianEditDocument()) {
+                unsavedEditsDialog.resolved = true
                 unsavedEditsDialog.close()
                 root.executePendingGuardAction()
             }

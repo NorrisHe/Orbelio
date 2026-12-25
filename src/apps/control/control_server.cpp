@@ -368,13 +368,14 @@ ControlServer::ControlServer(AppModel& model,
             acceptCapture(report, error);
             const auto& frame = report.frame;
             const bool matches =
-                pending_ && pending_->method != captureMethod && report.viewportSnapshot &&
-                report.viewportSnapshot->renderSerial > pending_->floor &&
+                pending_ && pending_->method != captureMethod && pending_->method != exportMethod &&
+                report.viewportSnapshot && report.viewportSnapshot->renderSerial > pending_->floor &&
                 (pending_->sceneGeneration ? *pending_->sceneGeneration == model_.loadGeneration()
                  : pending_->seekTime      ? report.viewportSnapshot->timestampSeconds == *pending_->seekTime
                  : pending_->method == renderMethod
                      ? report.viewportSnapshot->renderSettings == viewport_.renderSettings()
-                     : report.viewportSnapshot->camera == viewport_.camera());
+                     : cameraMethod(pending_->method) &&
+                           report.viewportSnapshot->camera == viewport_.camera());
             if (error.isEmpty() && report.viewportSnapshot && frame.gaussianCount &&
                 frame.sceneVersion == viewport_.sceneVersion()) {
                 completed_ = Completed{*report.viewportSnapshot, frame};
@@ -468,8 +469,9 @@ bool ControlServer::deferOperationWait(QLocalSocket& connection, const QJsonObje
     const auto args = request["arguments"].toObject();
     const auto id = args["operationId"].toString();
     const auto waitValue = args["waitMs"];
-    if (!validId(id) || !allowedKeys(args, {u"instanceId", u"operationId", u"waitMs"}) ||
-        waitValue.isUndefined() || !waitValue.isDouble()) {
+    if (args["instanceId"] != instanceId_ || !validId(id) ||
+        !allowedKeys(args, {u"instanceId", u"operationId", u"waitMs"}) || waitValue.isUndefined() ||
+        !waitValue.isDouble()) {
         return false;
     }
     const double rawWait = waitValue.toDouble(-1.);

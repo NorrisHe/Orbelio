@@ -135,6 +135,9 @@ bool SequencePlayer::setLoopStart(double seconds) {
         return false;
     }
     const auto clamped = std::clamp(seconds, startTime(), endTime());
+    if (clamped >= endTime()) {
+        return false;
+    }
     if (loopEndTime_ && clamped >= *loopEndTime_) {
         loopEndTime_.reset();
     }

@@ -307,11 +307,39 @@ void checkAsyncArtifactWriteAndOperationLongPoll() {
             "File-backed export_camera did not offload writeArtifact asynchronously");
     const auto opId = exp["operation"].toObject()["operationId"].toString();
 
-    // Invalid waitMs (> 30000) is rejected.
+    // Invalid waitMs (> 30000) is rejected, and stale instanceId is NOT bypassed by long-poll.
     const auto badWait = fixture.call("orbelio_get_operation",
                                       {{"instanceId", instanceId}, {"operationId", opId}, {"waitMs", 60000}});
     require(!badWait["ok"].toBool() && badWait["error"].toObject()["code"] == "INVALID_REQUEST",
             "Out-of-range waitMs was accepted");
+    const auto staleWait =
+        fixture.call("orbelio_get_operation",
+                     {{"instanceId", "stale-instance-id"}, {"operationId", opId}, {"waitMs", 5000}});
+    require(!staleWait["ok"].toBool() && staleWait["error"].toObject()["code"] == "INSTANCE_EXPIRED",
+            "Long-poll bypassed instanceId validation");
+
+    // An unrelated GPU frame finishing while export_camera is writing must NOT prematurely complete it!
+    {
+        orbelio::FrameReport extra{};
+        extra.frame.frameIndex = 2;
+        extra.frame.sceneVersion = fixture.viewport.sceneVersion();
+        extra.frame.gaussianCount = total;
+        extra.frame.submittedGaussians = total;
+        extra.frame.budgetedGaussians = total;
+        extra.frame.viewportWidth = 64;
+        extra.frame.viewportHeight = 64;
+        extra.viewportSnapshot = orbelio::ViewportSnapshot{1,
+                                                           fixture.viewport.camera(),
+                                                           fixture.viewport.renderSettings(),
+                                                           0.0,
+                                                           fixture.bridge.nextRenderSerial()};
+        fixture.bridge.publish(extra, {});
+        QCoreApplication::processEvents();
+    }
+    const auto stillPending =
+        fixture.call("orbelio_get_operation", {{"instanceId", instanceId}, {"operationId", opId}});
+    require(stillPending["ok"].toBool() && stillPending["operation"].toObject()["status"] == "applied",
+            "Unrelated GPU frame prematurely completed async export_camera");
 
     // Open a non-blocking long-poll socket while operation is running, then complete worker_ and pump!
     QLocalSocket waiter;
@@ -339,8 +367,9 @@ void checkAsyncArtifactWriteAndOperationLongPoll() {
     }
     const auto pollReply = QJsonDocument::fromJson(reply.trimmed()).object();
     require(pollReply["ok"].toBool() && pollReply["operation"].toObject()["status"] == "succeeded" &&
+                !pollReply["operation"].toObject()["result"].toObject()["artifact"].toObject().isEmpty() &&
                 QFileInfo::exists(fixture.outputDir.filePath("camera.json")),
-            "Long-poll did not wake up with succeeded status after async artifact write");
+            "Long-poll did not wake up with succeeded status and artifact after async artifact write");
 }
 } // namespace
 
