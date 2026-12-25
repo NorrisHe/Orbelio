@@ -39,11 +39,20 @@ public:
         const NpyArray scales(input, directory, memberOf(directory, scaleName), context);
         const NpyArray opacities(input, directory, memberOf(directory, opacityName), context);
         validateShapes(scales, opacities, context);
-        parameters_ = context.resident.reserve(checkedProduct(count_, 4 * sizeof(float)));
+        const auto parameterBytes = checkedProduct(count_, 4 * sizeof(float));
+        parameters_ = context.resident.reserve(parameterBytes);
         scales_.resize(count_ * 3);
         opacities_.resize(count_);
         scales.read(input, context, 0, scales_);
         opacities.read(input, context, 0, opacities_);
+        for (const auto value : scales_) {
+            require(std::isfinite(value) && std::abs(value) <= StaticScene::logScaleLimit,
+                    "Nonfinite/out-of-range Gaussian parameter");
+        }
+        for (const auto value : opacities_) {
+            require(std::isfinite(value) && std::abs(value) <= StaticScene::coordinateLimit,
+                    "Nonfinite/out-of-range Gaussian parameter");
+        }
     }
 
     std::string_view asset() const override { return asset_; }
@@ -84,7 +93,8 @@ private:
                     shapeIs(scales, {count_, 3}) &&
                     (shapeIs(opacities, {count_}) || shapeIs(opacities, {count_, 1})),
                 "Dynamic Gaussian array shapes disagree");
-        context.checkWorking(context.sceneBytes(count_, 0));
+        const auto parameterBytes = checkedProduct(count_, 4 * sizeof(float));
+        context.checkWorking(checkedSum(context.sceneBytes(count_, 0), parameterBytes));
     }
 
     std::string asset_;

@@ -5,7 +5,8 @@
 
 namespace orbelio {
 double FrameSequence::clampTime(double time) const {
-    if (!std::isfinite(time) || frames.empty()) {
+    if (!std::isfinite(time) || frames.empty() || !std::isfinite(frames.front().timestampSeconds) ||
+        !std::isfinite(endTimeSeconds) || endTimeSeconds < frames.front().timestampSeconds) {
         throw std::invalid_argument("Sequence time must be finite and the sequence non-empty");
     }
     return std::clamp(time, frames.front().timestampSeconds, endTimeSeconds);
@@ -30,8 +31,12 @@ double FrameSequence::advance(double time, double seconds, bool loop) const {
         return seconds >= endTimeSeconds - time ? endTimeSeconds : time + seconds;
     }
     const auto duration = endTimeSeconds - start;
+    if (!(duration > 0)) {
+        return start;
+    }
     const auto delta = std::fmod(seconds, duration);
     const auto remaining = endTimeSeconds - time;
-    return delta >= remaining ? start + (delta - remaining) : time + delta;
+    const auto next = delta >= remaining ? start + (delta - remaining) : time + delta;
+    return next >= endTimeSeconds ? start : next;
 }
 }

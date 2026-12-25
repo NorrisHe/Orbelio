@@ -12,6 +12,10 @@ import numpy as np
 
 
 SH_DC = 0.28209479177387814
+COORDINATE_LIMIT = 1e10
+LOG_SCALE_LIMIT = 40.0
+MIN_QUATERNION_NORM = 1e-6
+MAX_GAUSSIANS = 8_000_000
 PLY_FIELDS = (
     "x", "y", "z", "scale_0", "scale_1", "scale_2",
     "rot_0", "rot_1", "rot_2", "rot_3",
@@ -30,11 +34,12 @@ class ArrayStream:
         readers = {
             (1, 0): np.lib.format.read_array_header_1_0,
             (2, 0): np.lib.format.read_array_header_2_0,
+            (3, 0): np.lib.format.read_array_header_2_0,
         }
         if version not in readers:
             raise ValueError(f"Unsupported NPY version for {name}: {version}")
         self.shape, fortran, self.dtype = readers[version](self.stream)
-        if fortran or self.dtype.kind != "f" or self.dtype.itemsize not in (4, 8):
+        if (fortran and len(self.shape) != 1) or self.dtype.kind != "f" or self.dtype.itemsize not in (4, 8):
             raise ValueError(f"{name} must be a C-order float32 or float64 array")
         if self.stream.tell() + math.prod(self.shape) * self.dtype.itemsize != info.file_size:
             raise ValueError(f"Unexpected payload size for {name}")
@@ -53,18 +58,21 @@ class ArrayStream:
 
 
 def sequence_manifest(frame_count, points, fps):
-    if not 1 <= frame_count <= 100_000 or not 1 <= points <= 0xffffffff:
+    if not 1 <= frame_count <= 100_000 or not 1 <= points <= MAX_GAUSSIANS:
         raise ValueError("Frame or Gaussian count is out of range")
     duration = frame_count / fps
     if not math.isfinite(duration):
         raise ValueError("FPS produces a non-finite duration")
+    timestamps = [index / fps for index in range(frame_count)]
+    if any(timestamps[i] <= timestamps[i - 1] for i in range(1, frame_count)) or duration <= timestamps[-1]:
+        raise ValueError("FPS produces non-monotonic frame timestamps")
     data = {
         "schema": "orbelio.ply-sequence",
         "version": 1,
         "trackedGaussians": points,
         "endTimeSeconds": duration,
         "frames": [
-            {"path": f"frame-{index:05d}.ply", "timestampSeconds": index / fps}
+            {"path": f"frame-{index:05d}.ply", "timestampSeconds": timestamps[index]}
             for index in range(frame_count)
         ],
     }
@@ -126,18 +134,27 @@ def write_frames(archive, stack, directory, fps):
         + "end_header\n"
     ).encode("ascii")
     records = np.empty((points, len(PLY_FIELDS)), dtype="<f4")
-    records[:, 3:6] = scales.read((points, 3))
-    records[:, 10] = opacities.read((points,))
+    scales_data = scales.read((points, 3))
+    if np.any(np.abs(scales_data) > LOG_SCALE_LIMIT):
+        raise ValueError("log_scales exceeds Orbelio's supported range")
+    opacities_data = opacities.read((points,))
+    if np.any(np.abs(opacities_data) > COORDINATE_LIMIT):
+        raise ValueError("logit_opacities exceeds Orbelio's supported range")
+    records[:, 3:6] = scales_data
+    records[:, 10] = opacities_data
     for frame in frames:
-        records[:, :3] = positions.read((points, 3))
+        pos_data = positions.read((points, 3))
+        if np.any(np.abs(pos_data) > COORDINATE_LIMIT):
+            raise ValueError(f"means3D exceeds Orbelio's supported range in {frame['path']}")
+        records[:, :3] = pos_data
         rotation = rotations.read((points, 4))
         norms = np.linalg.norm(rotation.astype(np.float64), axis=1)
-        if np.any(norms == 0):
-            raise ValueError(f"Zero quaternion in {frame['path']}")
+        if np.any(~np.isfinite(norms)) or np.any(norms <= MIN_QUATERNION_NORM):
+            raise ValueError(f"Degenerate quaternion in {frame['path']}")
         records[:, 6:10] = rotation / norms[:, None]
         with np.errstate(over="ignore"):
             records[:, 11:] = (colors.read((points, 3)) - 0.5) / SH_DC
-        if not np.isfinite(records[:, 11:]).all():
+        if not np.isfinite(records[:, 11:]).all() or np.any(np.abs(records[:, 11:]) > COORDINATE_LIMIT):
             raise ValueError(f"RGB is outside the supported coefficient range in {frame['path']}")
         with (directory / frame["path"]).open("wb") as output:
             output.write(header)

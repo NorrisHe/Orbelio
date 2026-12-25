@@ -31,18 +31,25 @@ struct DirectoryExtent {
 
 DirectoryExtent largeExtent(IAssetStream& input, std::size_t end) {
     require(end >= largeLocatorBytes, "Missing ZIP64 locator");
+    const auto locatorOffset = end - largeLocatorBytes;
     std::array<std::byte, largeLocatorBytes> locatorData{};
-    readAt(input, end - locatorData.size(), locatorData);
+    readAt(input, locatorOffset, locatorData);
     const Bytes locator(locatorData);
     require(locator.u32(0) == largeLocatorMagic && locator.u32(4) == 0 && locator.u32(16) == 1,
             "Invalid or multi-volume ZIP64 archive");
+    const auto endOffset = address(locator.u64(8));
+    require(endOffset <= locatorOffset && largeEndBytes <= locatorOffset - endOffset,
+            "ZIP64 directory footer overlaps its locator");
     std::array<std::byte, largeEndBytes> endData{};
-    readAt(input, address(locator.u64(8)), endData);
+    readAt(input, endOffset, endData);
     const Bytes fields(endData);
     require(fields.u32(0) == largeEndMagic && fields.u32(16) == 0 && fields.u32(20) == 0 &&
                 fields.u64(24) == fields.u64(32),
             "Invalid or multi-volume ZIP64 directory");
-    return {address(fields.u64(32)), address(fields.u64(40)), address(fields.u64(48))};
+    const DirectoryExtent result{address(fields.u64(32)), address(fields.u64(40)), address(fields.u64(48))};
+    require(result.offset <= endOffset && result.size <= endOffset - result.offset,
+            "ZIP64 directory exceeds its archive footer");
+    return result;
 }
 
 DirectoryExtent directoryExtent(IAssetStream& input) {
@@ -58,12 +65,17 @@ DirectoryExtent directoryExtent(IAssetStream& input) {
         --index;
     }
     const Bytes end(tail.slice(index, directoryEndBytes));
+    const auto eocdOffset = start + index;
+    if (end.u16(4) == UINT16_MAX || end.u16(6) == UINT16_MAX || end.u16(8) == UINT16_MAX ||
+        end.u16(10) == UINT16_MAX || end.u32(12) == UINT32_MAX || end.u32(16) == UINT32_MAX) {
+        return largeExtent(input, eocdOffset);
+    }
     require(end.u16(4) == 0 && end.u16(6) == 0 && end.u16(8) == end.u16(10),
             "Multi-volume ZIP is unsupported");
-    if (end.u16(10) == UINT16_MAX || end.u32(12) == UINT32_MAX || end.u32(16) == UINT32_MAX) {
-        return largeExtent(input, start + index);
-    }
-    return {end.u16(10), end.u32(12), end.u32(16)};
+    const DirectoryExtent result{end.u16(10), end.u32(12), end.u32(16)};
+    require(result.offset <= eocdOffset && result.size <= eocdOffset - result.offset,
+            "ZIP directory exceeds its archive footer");
+    return result;
 }
 
 std::span<const std::byte> largeMemberFields(std::span<const std::byte> extra) {
@@ -78,9 +90,9 @@ std::span<const std::byte> largeMemberFields(std::span<const std::byte> extra) {
     throw std::runtime_error("Missing ZIP64 member fields");
 }
 
-void applyLargeFields(ZipMember& member, std::span<const std::byte> extra) {
+void applyLargeFields(ZipMember& member, std::uint16_t diskStart, std::span<const std::byte> extra) {
     if (member.expanded != UINT32_MAX && member.compressed != UINT32_MAX &&
-        member.localHeader != UINT32_MAX) {
+        member.localHeader != UINT32_MAX && diskStart != UINT16_MAX) {
         return;
     }
     const Bytes values(largeMemberFields(extra));
@@ -91,11 +103,16 @@ void applyLargeFields(ZipMember& member, std::span<const std::byte> extra) {
             index += sizeof(std::uint64_t);
         }
     }
+    if (diskStart == UINT16_MAX) {
+        require(values.u32(index) == 0, "Multi-volume ZIP64 member is unsupported");
+    }
 }
 
 ZipMember readMember(std::span<const std::byte>& directory) {
     const Bytes fields(directory);
-    require(fields.u32(0) == memberMagic && fields.u16(34) == 0, "Invalid ZIP member record");
+    const auto diskStart = fields.u16(34);
+    require(fields.u32(0) == memberMagic && (diskStart == 0 || diskStart == UINT16_MAX),
+            "Invalid ZIP member record");
     const auto nameSize = fields.u16(28);
     const auto name = fields.slice(memberHeaderBytes, nameSize);
     const auto extraSize = fields.u16(30);
@@ -112,7 +129,7 @@ ZipMember readMember(std::span<const std::byte>& directory) {
         .method = fields.u16(10),
         .flags = fields.u16(8),
     };
-    applyLargeFields(member, extra);
+    applyLargeFields(member, diskStart, extra);
     return member;
 }
 }
@@ -228,9 +245,13 @@ public:
     }
 
     void skip(std::size_t count) {
+        if (!count) {
+            return;
+        }
+        std::vector<std::byte> discard(std::min(count, codecBlockBytes));
         while (count) {
-            const auto size = std::min(count, discard_.size());
-            read(std::span(discard_).first(size));
+            const auto size = std::min(count, discard.size());
+            read(std::span(discard).first(size));
             count -= size;
         }
     }
@@ -283,7 +304,6 @@ private:
     std::size_t offset_;
     InflateState& state_;
     std::array<std::byte, codecBlockBytes> compressed_;
-    std::array<std::byte, codecBlockBytes> discard_;
 };
 }
 
@@ -309,15 +329,18 @@ void ZipArrayStream::read(IAssetStream& input,
     }
     const std::scoped_lock lock(mutex_);
     if (!index_) {
-        index_ = std::make_unique<Index>();
-        index_->checkpoints.push_back(std::make_unique<InflateState>(resident));
+        auto index = std::make_unique<Index>();
+        index->checkpoints.push_back(std::make_unique<InflateState>(resident));
+        index_ = std::move(index);
     }
     auto& checkpoints = index_->checkpoints;
     auto* start = checkpoints[std::min(offset / seekIntervalBytes, checkpoints.size() - 1)].get();
-    if (index_->last && index_->last->expanded <= offset && index_->last->expanded > start->expanded) {
-        start = index_->last.get();
+    std::unique_ptr<InflateState> state;
+    if (index_->last && index_->last->expanded <= offset && index_->last->expanded >= start->expanded) {
+        state = std::exchange(index_->last, nullptr);
+    } else {
+        state = std::make_unique<InflateState>(*start, resident);
     }
-    auto state = std::make_unique<InflateState>(*start, resident);
     InflateReader decoder(input, member_, offset_, *state);
     while (checkpoints.size() <= offset / seekIntervalBytes) {
         decoder.skip(checkpoints.size() * seekIntervalBytes - state->expanded);
